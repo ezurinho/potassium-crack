@@ -196,7 +196,7 @@
     if (w && w.ts) {
       if (w.server) setText(root, "v-server", "running \u00b7 port " + (w.port || 443) + (w.server_pid ? " \u00b7 pid " + w.server_pid : ""), "mc-ok");
       else setText(root, "v-server", "stopped", "mc-bad");
-      setText(root, "v-hosts", w.hosts ? "on \u00b7 5 names to 127.0.0.1" : "off \u00b7 block missing", w.hosts ? "mc-ok" : "mc-bad");
+      setText(root, "v-hosts", w.hosts ? "on \u00b7 auth host to 127.0.0.1" : "off \u00b7 block missing", w.hosts ? "mc-ok" : "mc-bad");
       setText(root, "v-cert", w.ca ? "trusted" : "not trusted", w.ca ? "mc-ok" : "mc-bad");
     } else {
       setText(root, "v-server", "unknown", "");

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Upload Installer-Potassium.exe and Arreglar-Potassium.exe to Gofile and check md5.
+"""Upload Installer-Potassium.exe to Gofile and check md5.
 
 Usage: python gofile_upload.py [FILE ...]
 Logs to gofile_potassium.log in the repo folder.
@@ -19,9 +19,12 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Sa
 LOG = os.path.join(ROOT, "gofile_potassium.log")
 
 
+FILES = ("Installer-Potassium.exe",)
+
+
 def default_files():
     out = []
-    for name in ("Installer-Potassium.exe", "Arreglar-Potassium.exe"):
+    for name in FILES:
         p = os.path.join(DIST, name)
         if not os.path.isfile(p):
             dl = os.path.join(os.path.expanduser("~"), "Downloads", name)

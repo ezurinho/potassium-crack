@@ -174,7 +174,7 @@ def status_lines(pot_dir):
     lines.append(_row("hashes", ch["hashes"], hdetail))
     hosts = rep.get("hosts") or {}
     if ch["hosts"]:
-        hdetail = "%d names -> %s" % (len(core.HOSTNAMES), core.HOSTS_IP)
+        hdetail = "%s -> %s" % (", ".join(core.HOSTNAMES), core.HOSTS_IP)
     elif hosts.get("error"):
         hdetail = "error: %s" % hosts.get("error")
     else:

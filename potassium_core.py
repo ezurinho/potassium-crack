@@ -65,6 +65,9 @@ HOSTS_START = "# POTASSIUM-CRACK start"
 HOSTS_END = "# POTASSIUM-CRACK end"
 HOSTS_IP = "127.0.0.1"
 HOSTNAMES = (
+    "auth-3430394859384.potassium.pro",
+)
+LEGACY_HOSTNAMES = (
     "api.potassium.pro",
     "files.potassium.pro",
     "auth-3430394859384.potassium.pro",
@@ -359,7 +362,7 @@ def _strip_hosts_block(lines):
             else:
                 while i < n:
                     ip, hosts = _host_line_ip(lines[i])
-                    if ip is not None and any(h in HOSTNAMES for h in hosts):
+                    if ip is not None and any(h in LEGACY_HOSTNAMES for h in hosts):
                         i += 1
                         continue
                     break
@@ -379,7 +382,7 @@ def hosts_check_text(text):
         if ip is None:
             continue
         for h in hosts:
-            if h in HOSTNAMES:
+            if h in LEGACY_HOSTNAMES:
                 ips.setdefault(h, []).append(ip)
     mapped, missing, stale = [], [], []
     for h in HOSTNAMES:
@@ -393,6 +396,12 @@ def hosts_check_text(text):
         bad = [ip for ip in got if ip != HOSTS_IP]
         if bad and not any(s["host"] == h for s in stale):
             stale.append({"host": h, "ips": bad})
+    for h in LEGACY_HOSTNAMES:
+        if h in HOSTNAMES:
+            continue
+        got = ips.get(h) or []
+        if got:
+            stale.append({"host": h, "ips": got})
     ok = present and not missing and not stale and len(mapped) == len(HOSTNAMES)
     return {"ok": ok, "present": present, "mapped": mapped, "missing": missing, "stale": stale}
 
@@ -405,7 +414,7 @@ def hosts_apply_text(text, enable=True):
     body = []
     for line in lines:
         ip, hosts = _host_line_ip(line)
-        if ip is not None and any(h in HOSTNAMES for h in hosts):
+        if ip is not None and any(h in LEGACY_HOSTNAMES for h in hosts):
             continue
         body.append(line)
     while body and not body[-1].strip():

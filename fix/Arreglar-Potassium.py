@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Arreglar Potassium: one click fix for the Potassium crack.
+"""Arreglar Potassium: fallback one click fix for the Potassium crack.
 
-Repairs the local crack: copies missing runtime files (never downgrades a
-newer crack), re-adds the POTASSIUM-CRACK hosts block, trusts the local CA in
+Uses the same repair sequence as the Installer Repair button and --repair:
+copies missing runtime files (never downgrades a newer crack), re-adds the
+single auth-host POTASSIUM-CRACK hosts block, trusts the local CA in
 CurrentUser Root, writes a fresh fake user.bin, starts the local auth server
 and the watcher, then prints a clear OK/BAD diagnose.
 
@@ -13,9 +14,7 @@ Modes:
   --close                                     close Potassium.exe first (off by default)
 """
 import os
-import subprocess
 import sys
-import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -53,140 +52,17 @@ def newer_installed(crack_dir=None):
 
 
 def close_potassium():
-    try:
-        r = subprocess.run(["taskkill", "/IM", "Potassium.exe", "/F"], capture_output=True,
-                           creationflags=core.NO_WINDOW, timeout=30, close_fds=True)
-        if r.returncode == 0:
-            return True, "closed Potassium.exe"
-        return True, "Potassium.exe was not running"
-    except Exception as e:
-        return False, "could not close Potassium.exe: %s" % e
+    return setup.close_potassium()
 
 
 def fix(paths, logf, close=False):
-    steps = []
-
-    def step(name, ok, detail):
-        steps.append({"name": name, "ok": bool(ok), "detail": detail})
-        logf(setup._step_line(name, ok, detail))
-
-    for d in (paths.crack, paths.config, paths.backups, paths.userbin_dir):
-        try:
-            os.makedirs(d, exist_ok=True)
-        except Exception:
-            pass
-    if paths.sandbox:
-        setup._ensure_sandbox_pot(paths)
-
-    if close:
-        if paths.sandbox:
-            step("close", True, "would close Potassium.exe (sandbox)")
-        else:
-            ok, detail = close_potassium()
-            step("close", ok, detail)
-
-    newer = newer_installed(paths.crack)
-    if newer:
-        logf("Installed crack v%s is newer than this tool (v%s). Keeping the installed files. "
-             "Download the new Arreglar-Potassium to update." % (newer, core.CRACK_VERSION))
-
-    try:
-        rt = setup.copy_runtime_files(paths, paths.pot_dir, logf)
-        step("runtime", rt["ok"], rt["detail"])
-    except Exception as e:
-        step("runtime", False, "copy failed: %s" % e)
-
-    try:
-        hr = setup.apply_hosts(paths, True)
-        step("hosts", hr["ok"], hr["detail"])
-    except Exception as e:
-        step("hosts", False, "hosts failed: %s" % e)
-
-    try:
-        cr = setup.trust_ca(paths, logf)
-        step("ca", cr["ok"], cr["detail"])
-    except Exception as e:
-        step("ca", False, "ca failed: %s" % e)
-
-    try:
-        ub = setup.ensure_user_bin(paths, logf)
-        step("user.bin", ub["ok"], ub["detail"])
-    except Exception as e:
-        step("user.bin", False, "user.bin failed: %s" % e)
-
-    try:
-        st = setup.server_status(paths)
-        if st.get("running"):
-            step("server", True, "already running (pid %s)" % st.get("pid"))
-        else:
-            sr = setup.server_start(paths, paths.pot_dir)
-            step("server", sr["ok"], sr["detail"])
-    except Exception as e:
-        step("server", False, "server failed: %s" % e)
-
-    try:
-        hb = setup.heartbeat_state(paths)
-        if hb["ok"]:
-            if not setup.task_registered(paths):
-                tr = setup.register_task(paths, paths.pot_dir)
-                step("task", tr["ok"], tr["detail"])
-                if tr["ok"]:
-                    step("watcher", True, "already running (heartbeat %ds ago)" % int(hb["age"] or 0))
-                else:
-                    step("watcher", False, "running, but task register failed")
-            else:
-                step("watcher", True, "already running (heartbeat %ds ago)" % int(hb["age"] or 0))
-        else:
-            if setup.task_registered(paths):
-                step("task", True, "PotassiumAutoPatch task already registered")
-            else:
-                tr = setup.register_task(paths, paths.pot_dir)
-                step("task", tr["ok"], tr["detail"])
-            wr = setup.start_watcher(paths, paths.pot_dir)
-            step("start", wr["ok"], wr["detail"])
-            hb_ok = bool(wr["ok"] and setup.wait_heartbeat(paths, timeout=15.0))
-            if hb_ok:
-                step("watcher", True, "heartbeat ok (Config\\potassium-crack-watch.json)")
-            else:
-                step("watcher", False, "no heartbeat after 15s (check Crack\\autopatch.log)")
-    except Exception as e:
-        step("watcher", False, "watcher failed: %s" % e)
-
-    diag = setup.diagnose(paths, paths.pot_dir)
-    for c in diag["items"]:
-        logf("%s %-9s %s" % ("OK   " if c["ok"] else "BAD  ", c["name"], c["detail"]))
-    ok = bool(diag["ok"] and all(s["ok"] for s in steps))
-    return {"ok": ok, "steps": steps, "diagnose": diag}
+    return setup.repair(paths, logf, close=close, tool="Arreglar-Potassium")
 
 
 def run_fix(sandbox=None, pot_dir=None, logf=None, gui_cb=None, close=False):
     paths = setup.Paths(sandbox=sandbox, pot_dir=pot_dir)
-    try:
-        os.makedirs(paths.crack, exist_ok=True)
-    except Exception:
-        pass
-    if logf is None:
-        logf = setup.make_logger(paths.fix_log, also_print=(gui_cb is None), gui_cb=gui_cb)
-    logf("=== Arreglar-Potassium v%s %s ===" % (core.CRACK_VERSION, time.strftime("%Y-%m-%d %H:%M:%S")))
-    try:
-        res = fix(paths, logf, close=close)
-    except Exception as e:
-        logf("FAIL error     %s" % e)
-        res = {"ok": False, "steps": [{"name": "error", "ok": False, "detail": str(e)}],
-               "diagnose": {"ok": False, "items": [], "by_name": {}, "warnings": []}}
-    diag = res["diagnose"]
-    warnings = diag.get("warnings") or []
-    if res["ok"] and not warnings:
-        logf("Result: OK")
-    elif res["ok"]:
-        logf("Result: OK (notes: %s)" % ", ".join(warnings))
-    else:
-        bad = [c["name"] for c in diag.get("items") or [] if not c["ok"] and c["critical"]]
-        failed = [s["name"] for s in res["steps"] if not s["ok"]]
-        parts = bad + [n for n in failed if n not in bad]
-        logf("Result: FAIL (%s)" % (", ".join(parts) or "see log"))
-    res["paths"] = paths
-    return res
+    return setup.run_repair(sandbox=sandbox, pot_dir=pot_dir, logf=logf, gui_cb=gui_cb, close=close,
+                            log_path=paths.fix_log, header="Arreglar-Potassium", tool="Arreglar-Potassium")
 
 
 def parse_args(argv):

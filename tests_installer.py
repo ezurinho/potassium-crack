@@ -345,6 +345,152 @@ def test_fix_repairs_broken_sandbox():
         sb.close()
 
 
+def test_installer_repair_broken_sandbox():
+    sb = Sandbox()
+    try:
+        with NoSystemCalls():
+            r1 = setup.run_install(sandbox=sb.root, pot_dir=sb.pot, logf=lambda m: None)
+        check(r1["ok"], "install ok")
+        sb.write(sb.hosts, "127.0.0.1 localhost\n")
+        sb.write(sb.paths.certstore, json.dumps({"thumbprints": {}}))
+        os.remove(sb.paths.userbin)
+        os.remove(sb.paths.userbin_bak)
+        os.remove(sb.crack("wss_auth.py"))
+        os.remove(sb.paths.watch_file)
+        os.remove(sb.paths.agent_file)
+        os.remove(sb.paths.watcher_state)
+        sb.write(sb.paths.pid_file, json.dumps({"pid": 999999, "version": core.CRACK_VERSION, "port": 443}))
+        check(not setup.hosts_check(sb.hosts)["ok"], "broken hosts detected")
+        check(not setup.hosts_check(sb.hosts)["present"], "hosts block missing")
+        check(not setup.cert_trusted(sb.paths, sb.crack("ca.crt"))[0], "CA flag missing")
+        check(not setup.user_bin_info(sb.paths.userbin)["ok"], "missing user.bin detected")
+        check(not setup.server_status(sb.paths)["running"], "dead server detected")
+        check(not os.path.isfile(sb.crack("wss_auth.py")), "runtime file missing")
+        lines = []
+        with NoSystemCalls():
+            res = setup.run_repair(sandbox=sb.root, pot_dir=sb.pot, logf=lines.append)
+        text = "\n".join(lines)
+        check(res["ok"], "repair ok: " + text)
+        check("=== PotassiumSetup" in text and "repair" in text, "repair header")
+        check(okline("runtime") + "copied 1 file to Crack" in text, "repair re-copied missing runtime file")
+        check(okline("hosts") + "added 127.0.0.1 auth-3430394859384.potassium.pro" in text, "repair hosts re-added")
+        check(okline("ca") + "trusted in CurrentUser Root" in text, "repair ca re-trusted")
+        check(okline("user.bin") + "wrote fake session" in text, "repair user.bin rewritten")
+        check(okline("server") + "server started" in text, "repair server restarted")
+        check(okline("watcher") + "heartbeat ok" in text, "repair watcher restarted")
+        check(okline("files") + "4/4 Potassium files found" in text, "repair diag files OK")
+        check(okline("hashes") + "4/4 hashes match hashes.json" in text, "repair diag hashes OK")
+        check(okline("runtime") + "11/11 crack files in Crack" in text, "repair diag runtime OK")
+        check(okline("hosts") + "127.0.0.1 auth-3430394859384.potassium.pro" in text, "repair diag hosts OK")
+        check(okline("ca") + "trusted in CurrentUser Root" in text, "repair diag ca OK")
+        check(okline("server") + "running (pid" in text, "repair diag server OK")
+        check(okline("user.bin") + "username local, expires" in text, "repair diag user.bin OK")
+        check(okline("heartbeat") + "fresh" in text, "repair diag heartbeat OK")
+        check(okline("agent") + "ok: all good" in text, "repair diag agent OK")
+        check("Result: OK" in text, "repair result line OK")
+        check(os.path.isfile(sb.crack("wss_auth.py")) and os.path.isfile(sb.crack("ca.crt")), "runtime restored")
+        check(setup.cert_trusted(sb.paths, sb.crack("ca.crt"))[0], "CA trusted after repair")
+        ht = sb.read(sb.hosts).decode("utf-8")
+        check(setup.hosts_check_text(ht)["ok"] and "api.potassium.pro" not in ht, "hosts single line after repair")
+        check(ht.count("auth-3430394859384.potassium.pro") == 1, "one auth line after repair")
+        check(setup.server_status(sb.paths)["running"], "server running after repair")
+        check(setup.heartbeat_state(sb.paths)["ok"], "heartbeat fresh after repair")
+        check(setup.user_bin_info(sb.paths.userbin)["ok"], "user.bin ok after repair")
+        check(sb.read(os.path.join(sb.paths.backups, "user.bin.orig")) == sb.real_user,
+              "user.bin.orig still the real one")
+        legacy = (
+            "127.0.0.1 localhost\n"
+            "# POTASSIUM-CRACK start\n"
+            "127.0.0.1 api.potassium.pro\n"
+            "127.0.0.1 files.potassium.pro\n"
+            "127.0.0.1 auth-3430394859384.potassium.pro\n"
+            "127.0.0.1 chat.potassium.pro\n"
+            "127.0.0.1 telemetry.potassium.pro\n"
+            "# POTASSIUM-CRACK end\n"
+        )
+        sb.write(sb.hosts, legacy)
+        check(not setup.hosts_check(sb.hosts)["ok"], "old 5-line block detected")
+        llines = []
+        with NoSystemCalls():
+            res2 = setup.run_repair(sandbox=sb.root, pot_dir=sb.pot, logf=llines.append)
+        ltext = "\n".join(llines)
+        check(res2["ok"], "repair old hosts block ok: " + ltext)
+        check(okline("hosts") + "added 127.0.0.1 auth-3430394859384.potassium.pro" in ltext, "old hosts block rewritten")
+        ht2 = sb.read(sb.hosts).decode("utf-8")
+        check(setup.hosts_check_text(ht2)["ok"], "hosts single line after legacy repair")
+        for h in ("api.potassium.pro", "files.potassium.pro", "chat.potassium.pro", "telemetry.potassium.pro"):
+            check(h not in ht2, "legacy host removed after repair: " + h)
+    finally:
+        sb.close()
+
+
+def test_installer_repair_version_guard():
+    sb = Sandbox()
+    try:
+        with NoSystemCalls():
+            r1 = setup.run_install(sandbox=sb.root, pot_dir=sb.pot, logf=lambda m: None)
+        check(r1["ok"], "install ok")
+        marker = b"# newer crack core - must stay\n"
+        sb.write(sb.crack("potassium_core.py"), marker)
+        sb.write(sb.crack("crack_version.json"), json.dumps({"version": "9.9.9", "ts": time.time()}))
+        os.remove(sb.paths.userbin)
+        os.remove(sb.paths.userbin_bak)
+        sb.write(sb.hosts, "127.0.0.1 localhost\n")
+        check(setup.newer_installed(sb.paths.crack) == "9.9.9", "newer_installed finds 9.9.9")
+        lines = []
+        with NoSystemCalls():
+            res = setup.run_repair(sandbox=sb.root, pot_dir=sb.pot, logf=lines.append)
+        text = "\n".join(lines)
+        check(res["ok"], "repair with newer installed ok: " + text)
+        check(sb.read(sb.crack("potassium_core.py")) == marker, "repair keeps newer potassium_core.py")
+        check("kept newer installed crack v9.9.9" in text, "repair log mentions newer crack")
+        check("newer" in text and "9.9.9" in text, "repair log names newer version")
+        check(okline("runtime") + "kept newer installed crack v9.9.9" in text, "runtime step kept newer")
+        check(setup.hosts_check(sb.hosts)["ok"], "hosts fixed while keeping newer runtime")
+        check(setup.user_bin_info(sb.paths.userbin)["ok"], "user.bin fixed while keeping newer runtime")
+    finally:
+        sb.close()
+
+
+def test_repair_cli():
+    sb = Sandbox()
+    try:
+        installer = os.path.join(INSTALLER_DIR, "PotassiumSetup.py")
+        r0 = _run_cli(installer, ["--silent", "--test", sb.root])
+        check(r0.returncode == 0, "install before repair cli ok: " + (r0.stderr or "")[:300])
+        sb.write(sb.hosts, "127.0.0.1 localhost\n")
+        os.remove(sb.paths.userbin)
+        os.remove(sb.paths.userbin_bak)
+        os.remove(sb.crack("wss_auth.py"))
+        os.remove(sb.paths.watch_file)
+        os.remove(sb.paths.agent_file)
+        os.remove(sb.paths.watcher_state)
+        sb.write(sb.paths.pid_file, json.dumps({"pid": 999999, "version": core.CRACK_VERSION, "port": 443}))
+        r = _run_cli(installer, ["--silent", "--repair", "--test", sb.root])
+        check(r.returncode == 0, "installer --silent --repair rc 0: " + (r.stderr or "")[:400])
+        check(okline("hosts") in r.stdout and okline("user.bin") in r.stdout and "Result: OK" in r.stdout,
+              "repair stdout: " + r.stdout[-500:])
+        log = sb.read(sb.paths.setup_log).decode("utf-8")
+        check("=== PotassiumSetup" in log and "repair" in log, "repair logged to setup.log")
+        check(okline("runtime") + "copied 1 file to Crack" in log, "repair log runtime copied")
+        check(okline("watcher") + "heartbeat ok" in log, "repair log watcher ok")
+        check("Result: OK" in log, "repair log result OK")
+        check(setup.hosts_check(sb.hosts)["ok"], "hosts ok after cli repair")
+        check(setup.user_bin_info(sb.paths.userbin)["ok"], "user.bin ok after cli repair")
+        check(setup.server_status(sb.paths)["running"], "server ok after cli repair")
+        r2 = _run_cli(installer, ["--repair", "--test", sb.root])
+        check(r2.returncode == 0 and "Result: OK" in r2.stdout, "installer --repair --test headless")
+        check(setup.parse_args(["--repair"])["repair"] is True, "parse --repair")
+        check(setup.parse_args(["--silent", "--repair"])["repair"] is True, "parse --silent --repair")
+        check(setup.parse_args([])["repair"] is False, "parse default no repair")
+        with open(installer, encoding="utf-8") as f:
+            src = f.read()
+        check('text="Install"' in src and 'text="Repair"' in src, "GUI has Install and Repair buttons")
+        check("--repair" in src, "usage mentions --repair")
+    finally:
+        sb.close()
+
+
 def test_version_guard():
     sb = Sandbox()
     try:
@@ -453,6 +599,9 @@ TESTS = [
     ("fresh_install", test_fresh_install),
     ("rerun_idempotent", test_rerun_idempotent),
     ("fix_repairs_sandbox", test_fix_repairs_broken_sandbox),
+    ("repair_broken_sandbox", test_installer_repair_broken_sandbox),
+    ("repair_version_guard", test_installer_repair_version_guard),
+    ("repair_cli", test_repair_cli),
     ("version_guard", test_version_guard),
     ("fix_empty_sandbox", test_fix_from_empty_sandbox),
     ("cli_silent_logs", test_cli_silent_logs),

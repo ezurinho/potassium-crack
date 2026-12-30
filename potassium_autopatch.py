@@ -344,7 +344,7 @@ def handle_requests(pot_dir):
 AGENT_STEPS = {
     "hosts_missing": [
         "Right-click Arreglar-Potassium.exe and pick Run as administrator.",
-        "Or open C:\\Windows\\System32\\drivers\\etc\\hosts as administrator and add the 5 127.0.0.1 lines for api, files, auth-3430394859384, chat and telemetry.potassium.pro.",
+        "Or open C:\\Windows\\System32\\drivers\\etc\\hosts as administrator and add this line: 127.0.0.1 auth-3430394859384.potassium.pro",
     ],
     "hosts_stale": [
         "Open C:\\Windows\\System32\\drivers\\etc\\hosts as administrator.",

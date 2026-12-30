@@ -51,9 +51,9 @@ def test_hosts_text():
     check("127.0.0.1 localhost" in off and "10.0.0.5 other.local" in off, "other lines kept after remove")
     off2, changed4 = core.hosts_apply_text(off, False)
     check(not changed4 and off2 == off, "remove is idempotent")
-    stale = base + "127.0.0.9 api.potassium.pro\n"
+    stale = base + "127.0.0.9 auth-3430394859384.potassium.pro\n"
     st2 = core.hosts_check_text(stale)
-    check(not st2["ok"] and any(s["host"] == "api.potassium.pro" for s in st2["stale"]), "stale detected")
+    check(not st2["ok"] and any(s["host"] == "auth-3430394859384.potassium.pro" for s in st2["stale"]), "stale detected")
     fixed, ch = core.hosts_apply_text(stale, True)
     check(ch, "stale fixed changed")
     check(core.hosts_check_text(fixed)["ok"], "stale fixed ok")
@@ -61,10 +61,10 @@ def test_hosts_text():
     legacy = base + "# POTASSIUM-CRACK\n127.0.0.1 api.potassium.pro\n127.0.0.1 files.potassium.pro\n"
     clean, ch = core.hosts_apply_text(legacy, False)
     check(ch and "POTASSIUM-CRACK" not in clean and "api.potassium.pro" not in clean, "legacy block removed")
-    wrong = base + core.HOSTS_START + "\n127.0.0.2 api.potassium.pro\n" + core.HOSTS_END + "\n"
+    wrong = base + core.HOSTS_START + "\n127.0.0.2 auth-3430394859384.potassium.pro\n" + core.HOSTS_END + "\n"
     check(not core.hosts_check_text(wrong)["ok"], "wrong ip in block not ok")
     check(core.hosts_check_text(core.hosts_apply_text(wrong, True)[0])["ok"], "wrong ip rewritten ok")
-    mixed = base + "127.0.0.1 api.potassium.pro\n10.1.2.3 api.potassium.pro\n"
+    mixed = base + "127.0.0.1 auth-3430394859384.potassium.pro\n10.1.2.3 auth-3430394859384.potassium.pro\n"
     check(bool(core.hosts_check_text(mixed)["stale"]), "mixed mapping is stale")
     check(core.hosts_check_text(core.hosts_apply_text(mixed, True)[0])["ok"], "mixed mapping fixed")
 
@@ -411,7 +411,7 @@ def test_autopatch_agent():
         with open(env.hosts, encoding="utf-8") as f:
             txt = f.read()
         with open(env.hosts, "w", encoding="utf-8") as f:
-            f.write(txt.replace("127.0.0.1 api.potassium.pro", "127.0.0.9 api.potassium.pro"))
+            f.write(txt.replace("127.0.0.1 auth-3430394859384.potassium.pro", "127.0.0.9 auth-3430394859384.potassium.pro"))
         state["agent_check"] = 0
         report = core.verify(pot_dir=env.pot)
         check(bool(report["hosts"]["stale"]) and not report["hosts"]["ok"], "stale detected in verify")
