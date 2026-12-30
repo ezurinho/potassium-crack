@@ -1,0 +1,4 @@
+{
+  "static_key_b64": "/iQKaOyeZv2INR4kMa5mYKco1rQryIlkBh/T1sDajrw=",
+  "note": "AES-256-GCM key for the inner unlock envelope (OpenPotassium 1.8.0 reconstruction, rs_auth_client.cpp line 575)."
+}

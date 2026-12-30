@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Write the release files for Potassium Crack from build_hashes.json.
+
+- version.json: version 0.1.0, files with sha256/size/url for GitHub releases.
+- notes_v0.1.0.md: short English release notes.
+- dist\\: copy the exes and sources.
+
+Usage: python make_release_files.py [--hashes PATH] [--root DIR] [--version 0.1.0]
+"""
+import argparse
+import hashlib
+import json
+import os
+import shutil
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(HERE)
+VERSION = "0.1.0"
+REPO_URL = "https://github.com/ezurinho/potassium-crack"
+DOWNLOAD_URL = REPO_URL + "/releases/latest/download/"
+EXES = ["PotassiumAutoPatch.exe", "Installer-Potassium.exe", "Arreglar-Potassium.exe", "PotassiumPatcherCLI.exe"]
+SOURCES = ["potassium_core.py", "potassium_autopatch.py", "authsrv.py", "crack_ui.js"]
+VERSION_FILES = EXES + SOURCES
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_hashes(path):
+    with open(path, "r", encoding="utf-8-sig") as f:
+        j = json.load(f)
+    files = j.get("files") if isinstance(j, dict) and isinstance(j.get("files"), dict) else j
+    if not isinstance(files, dict):
+        raise SystemExit("bad build_hashes.json: %s" % path)
+    return {name: info for name, info in files.items() if isinstance(info, dict)}
+
+
+def find_file(name, hashes, root, dist):
+    """Where the real file is: build_hashes path, dist\\name or root\\name."""
+    cands = []
+    entry = hashes.get(name) or {}
+    if entry.get("path"):
+        cands.append(entry["path"])
+    cands += [os.path.join(dist, name), os.path.join(root, name)]
+    for c in cands:
+        if c and os.path.isfile(c):
+            return c
+    return None
+
+
+def build_notes(version=VERSION):
+    return """# Potassium Crack v%s
+
+Local auth server for Potassium 2.7.x on Windows. No sign in, no VPN, no real account.
+
+## What is new
+
+- **Local auth server**: HTTPS API and WSS auth on 127.0.0.1:443, split by server name.
+- **No sign in**: a local session (user.bin) and a local certificate skip the login screen.
+- **No VPN**: the 5 Potassium names go to 127.0.0.1 with the POTASSIUM-CRACK hosts block.
+- **Watcher + Crack Agent**: hidden PotassiumAutoPatch task with heartbeat, auto-update and auto-repair.
+- **Crack panel**: live status, Diagnose, Run agent now, Check for update, Logs, Start watcher, Arreglar, Restore original and Uninstall.
+
+## Files
+
+| File | What it does |
+|---|---|
+| Installer-Potassium.exe | Fresh PC: copies the crack, backs up files, sets hosts, certificate, user.bin, server and watcher. |
+| Arreglar-Potassium.exe | One click fix: closes Potassium, repairs files, hosts, certificate, server and watcher. |
+| PotassiumPatcherCLI.exe | Console patcher for an existing Potassium folder (--dir, --status, --uninstall). |
+| PotassiumAutoPatch.exe | Hidden watcher and Crack Agent. |
+| potassium_core.py, potassium_autopatch.py, authsrv.py | Sources. |
+
+## Notes
+
+- Built for Potassium 2.7.x (UI 1.8.1). If Potassium updates, update hashes.json.
+- Uninstall removes the hosts block, the certificate and the PotassiumAutoPatch task. Potassium files are not changed.
+""" % version
+
+
+def make_release(hashes_path=None, root=None, version=VERSION):
+    root = os.path.abspath(root or REPO_ROOT)
+    hashes_path = os.path.abspath(hashes_path or os.path.join(root, "build_hashes.json"))
+    dist = os.path.join(root, "dist")
+    if not os.path.isfile(hashes_path):
+        raise SystemExit("build_hashes.json not found: %s (run build_potassium.py first)" % hashes_path)
+    hashes = load_hashes(hashes_path)
+    os.makedirs(dist, exist_ok=True)
+    copied, missing = [], []
+    for name in EXES:
+        src = find_file(name, hashes, root, dist)
+        if not src:
+            missing.append(name)
+            continue
+        dst = os.path.join(dist, name)
+        if os.path.abspath(src) != os.path.abspath(dst):
+            shutil.copyfile(src, dst)
+        copied.append(name)
+    for name in SOURCES + ["README.md"]:
+        src = os.path.join(root, name)
+        if not os.path.isfile(src):
+            if name in SOURCES:
+                missing.append(name)
+            continue
+        dst = os.path.join(dist, name)
+        if os.path.abspath(src) != os.path.abspath(dst):
+            shutil.copyfile(src, dst)
+        copied.append(name)
+    files = {}
+    for name in VERSION_FILES:
+        p = os.path.join(dist, name)
+        if not os.path.isfile(p):
+            continue
+        sha = sha256_file(p)
+        files[name] = {"sha256": sha, "size": os.path.getsize(p), "url": DOWNLOAD_URL + name}
+    ver = {"version": version, "notes": "notes_v%s.md" % version, "files": files}
+    version_path = os.path.join(root, "version.json")
+    with open(version_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(ver, f, indent=2)
+    notes_path = os.path.join(root, "notes_v%s.md" % version)
+    with open(notes_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(build_notes(version))
+    for src, name in ((version_path, "version.json"), (notes_path, "notes_v%s.md" % version)):
+        dst = os.path.join(dist, name)
+        if os.path.abspath(src) != os.path.abspath(dst):
+            shutil.copyfile(src, dst)
+    return {"ok": not missing, "root": root, "dist": dist, "version": ver, "notes": notes_path,
+            "copied": copied, "missing": missing}
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Write version.json, notes and dist files for Potassium Crack.")
+    p.add_argument("--hashes", default=None, help="build_hashes.json (default: repo\\build_hashes.json)")
+    p.add_argument("--root", default=None, help="repo folder for version.json, notes and dist (default: repo root)")
+    p.add_argument("--version", default=VERSION, help="release version (default: %s)" % VERSION)
+    args = p.parse_args(argv)
+    res = make_release(hashes_path=args.hashes, root=args.root, version=args.version)
+    print("version.json: %d files" % len(res["version"]["files"]))
+    print("notes: %s" % res["notes"])
+    print("dist: %s (%d files)" % (res["dist"], len(res["copied"])))
+    if res["missing"]:
+        print("missing: " + ", ".join(res["missing"]))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

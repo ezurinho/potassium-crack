@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+Backups/
+Config/
+*.log
+*.new
+agent_memory.json
+autopatch_state.json
+crack_version.json
+test_*/
+
+dist/
+build/pyi/
+build_hashes.json

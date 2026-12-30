@@ -1,0 +1,33 @@
+{
+  "Potassium.dll": "0f267a4db4a979c1e9978624c407bbffcd895bccaad260bb55e7ea910eb7be16",
+  "Potassium.exe": "00c1128e7107ac7e871b80495a8b2432bc24cf87a78d48134ed25409f17ad063",
+  "Decompiler.exe": "eb9cdc2394b3a807de2edb19d7dc1b8115227e4bc5686a93cd9f712de5b4952f",
+  "UJHTsWfaQaTkMszMqHbjxeufjJRbDyJL.dll": "dedadd6f3eb1e3eaa5294aa22ff277c05d29ed7790e2f57a99cc9ebcd9c864dc",
+  "UJHTsWfaQaTkMszMqHbjxeufjJRbDyJL.exe": "11a4484cb379c3f95b53594e33c114e8e0537f70767b0e564857b38ec94a3b56",
+  "gui.zip": "c5dbe2f634abcf1f87a73e1f4d852f682079ddd086e67061f11b86387a509cbb",
+  "files": {
+    "Potassium.exe": {
+      "sha256": "eff4c9d055a30ec3b2e6cf3070b423605858c037df94e5f0f4e1c805ba266c39",
+      "size": 26963968
+    },
+    "bin/Potassium.exe": {
+      "sha256": "00c1128e7107ac7e871b80495a8b2432bc24cf87a78d48134ed25409f17ad063",
+      "size": 16827904
+    },
+    "bin/Potassium.dll": {
+      "sha256": "0f267a4db4a979c1e9978624c407bbffcd895bccaad260bb55e7ea910eb7be16",
+      "size": 8948736
+    },
+    "bin/Decompiler.exe": {
+      "sha256": "eb9cdc2394b3a807de2edb19d7dc1b8115227e4bc5686a93cd9f712de5b4952f",
+      "size": 2788352
+    }
+  },
+  "meta": {
+    "crack": "0.1.0",
+    "potassium": "2.7.6",
+    "ui": "1.8.1",
+    "gui_name": "OpXOyuApWKTlFzrV",
+    "resource": "UJHTsWfaQaTkMszMqHbjxeufjJRbDyJL"
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "version": "0.1.0",
+  "notes": "notes_v0.1.0.md",
+  "files": {
+    "PotassiumAutoPatch.exe": {
+      "sha256": "4f226ed58fabe4fbc50f86ab00cd3fdf0a1d314a51232808984fb3a116a45502",
+      "size": 10252663,
+      "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/PotassiumAutoPatch.exe"
+    },
+    "Installer-Potassium.exe": {
+      "sha256": "0193ea5af34868b5099e19b9fe5cf95729f27aa8bbe6c27ac15eab844d67f650",
+      "size": 33420287,
+      "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/Installer-Potassium.exe"
+    },
+    "Arreglar-Potassium.exe": {
+      "sha256": "213ed1c6e03019eb98769fce31044850ee689d1379514c6b48c684e6bc742b91",
+      "size": 33444835,
+      "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/Arreglar-Potassium.exe"
+    },
+    "PotassiumPatcherCLI.exe": {
+      "sha256": "8ac147192af0481350c67b0dff1ce7338cc16ed12b7f2412f240b471d3e4e9fa",
+      "size": 30338887,
+      "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/PotassiumPatcherCLI.exe"
+    },
+    "potassium_core.py": {
+      "sha256": "5ef6eab3593edf60bb47d927f3bb74d1ed5c969f03c0aa677d90b72c26e5f92f",
+      "size": 47165,
+      "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/potassium_core.py"
+    },
+    "potassium_autopatch.py": {
+      "sha256": "6af21e11fdb856dd9b8a81f29d13c9f75cf97613c2dca49bcbcfa58de8fb8e75",
+      "size": 30945,
+      "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/potassium_autopatch.py"
+    },
+    "authsrv.py": {
+      "sha256": "c318799ff6eaee9e0dd6d7bee1b94e8b7f6fe9debe061ed466d0c86c5ad5feed",
+      "size": 15302,
+      "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/authsrv.py"
+    },
+    "crack_ui.js": {
+      "sha256": "68f257e0fa1fcc93d6ca229037edc6078bab79fcc497c8279628895846910b18",
+      "size": 28587,
+      "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/crack_ui.js"
+    }
+  }
+}

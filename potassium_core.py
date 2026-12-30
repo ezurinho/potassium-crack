@@ -1,0 +1,1276 @@
+#!/usr/bin/env python3
+"""Potassium core: install checks, hosts, certificate, server and backup helpers.
+
+Used by potassium_autopatch.py, the Crack panel helpers, the Installer and Arreglar.
+Nothing here starts Potassium or touches the real hosts file or certificate store
+unless a caller asks for it.
+"""
+import base64
+import hashlib
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+CRACK_VERSION = "0.1.0"
+REPO_URL = "https://github.com/ezurinho/potassium-crack"
+UPDATE_MANIFEST = os.environ.get("POTASSIUM_UPDATE_URL", REPO_URL + "/releases/latest/download/version.json")
+
+NO_WINDOW = 0x08000000
+NEW_PROCESS_GROUP = 0x00000200
+
+def _default_repo_dir():
+    """Folder with the crack runtime files. When frozen, prefer the exe folder
+    (the installed AutoPatch folder) and fall back to the bundled copy."""
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        if os.path.isfile(os.path.join(exe_dir, "authsrv.py")):
+            return exe_dir
+        mei = getattr(sys, "_MEIPASS", "") or ""
+        if mei and os.path.isfile(os.path.join(mei, "authsrv.py")):
+            return mei
+        if mei and os.path.isfile(os.path.join(mei, "repo", "authsrv.py")):
+            return os.path.join(mei, "repo")
+        return exe_dir
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+REPO_DIR = _default_repo_dir()
+POT_DIR = os.environ.get("POTASSIUM_DIR") or r"C:\Games\jsjsjsjs\Roblox\OpXOyuApWKTlFzrV"
+POT_LOCAL_DIR = os.environ.get("POTASSIUM_LOCAL_DIR") or os.path.join(
+    os.environ.get("LOCALAPPDATA", r"C:\Users\Administrator\AppData\Local"), "Potassium")
+CONFIG_DIR = os.environ.get("POTASSIUM_CONFIG_DIR") or os.path.join(POT_LOCAL_DIR, "Config")
+SETTINGS_FILE = os.environ.get("POTASSIUM_SETTINGS_FILE") or os.path.join(POT_LOCAL_DIR, "settings.json")
+CRACK_SETTINGS_FILE = os.environ.get("POTASSIUM_CRACK_SETTINGS") or os.path.join(CONFIG_DIR, "potassium-crack-settings.json")
+WATCH_FILE = os.path.join(CONFIG_DIR, "potassium-crack-watch.json")
+AGENT_FILE = os.path.join(CONFIG_DIR, "potassium-crack-agent.json")
+BACKUP_DIR = os.environ.get("POTASSIUM_BACKUP_DIR") or os.path.join(
+    os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False) else REPO_DIR, "Backups")
+HOSTS_FILE = os.environ.get("POTASSIUM_HOSTS_FILE") or r"C:\Windows\System32\drivers\etc\hosts"
+PID_FILE = os.path.join(CONFIG_DIR, "potassium-authsrv.pid")
+SERVER_SCRIPT = os.path.join(REPO_DIR, "authsrv.py")
+HASHES_FILE = os.path.join(REPO_DIR, "hashes.json")
+CA_CERT = os.environ.get("POTASSIUM_CA_CERT") or ""
+
+SERVER_HOST = "127.0.0.1"
+SERVER_PORT = 443
+API_PORT = 18443
+WSS_PORT = 18444
+
+HOSTS_MARK = "POTASSIUM-CRACK"
+HOSTS_START = "# POTASSIUM-CRACK start"
+HOSTS_END = "# POTASSIUM-CRACK end"
+HOSTS_IP = "127.0.0.1"
+HOSTNAMES = (
+    "api.potassium.pro",
+    "files.potassium.pro",
+    "auth-3430394859384.potassium.pro",
+    "chat.potassium.pro",
+    "telemetry.potassium.pro",
+)
+REQUIRED_FILES = (
+    "Potassium.exe",
+    "bin/Potassium.exe",
+    "bin/Potassium.dll",
+    "bin/Decompiler.exe",
+)
+
+
+# --------------------------------------------------------------------------- basics
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path):
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except Exception:
+        return None
+
+
+def rel_path(pot_dir, rel):
+    """Join a forward-slash relative path like bin/Potassium.dll onto pot_dir."""
+    return os.path.join(pot_dir, *rel.split("/"))
+
+
+def read_json(path, default=None):
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            return json.load(f)
+    except Exception:
+        return {} if default is None else default
+
+
+def write_json_atomic(path, data, indent=2):
+    try:
+        folder = os.path.dirname(path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        tmp = path + ".new"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=indent)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
+def load_expected_hashes(path=None):
+    """Expected SHA-256 per install file from hashes.json. Returns {} when missing."""
+    p = path or HASHES_FILE
+    raw = read_json(p, {})
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    files = raw.get("files")
+    if isinstance(files, dict):
+        for rel, val in files.items():
+            if isinstance(val, str) and len(val) == 64:
+                out[rel] = {"sha256": val.lower(), "size": None}
+            elif isinstance(val, dict) and isinstance(val.get("sha256"), str):
+                out[rel] = {"sha256": val["sha256"].lower(), "size": val.get("size")}
+    for rel in REQUIRED_FILES:
+        if rel in out or not rel.startswith("bin/"):
+            continue
+        val = raw.get(rel.split("/")[-1])
+        if isinstance(val, str) and len(val) == 64:
+            out[rel] = {"sha256": val.lower(), "size": None}
+    return out
+
+
+def file_version(path):
+    """Windows file version as 'a.b.c.d', or None."""
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+        ver = ctypes.windll.version
+        size = ver.GetFileVersionInfoSizeW(path, None)
+        if not size:
+            return None
+        buf = ctypes.create_string_buffer(size)
+        if not ver.GetFileVersionInfoW(path, 0, size, buf):
+            return None
+        p = ctypes.c_void_p()
+        ln = ctypes.c_uint()
+        if not ver.VerQueryValueW(buf, "\\", ctypes.byref(p), ctypes.byref(ln)):
+            return None
+
+        class F(ctypes.Structure):
+            _fields_ = [("a", wt.DWORD), ("b", wt.DWORD), ("ms", wt.DWORD), ("ls", wt.DWORD),
+                        ("pms", wt.DWORD), ("pls", wt.DWORD), ("c", wt.DWORD), ("d", wt.DWORD),
+                        ("e", wt.DWORD), ("f", wt.DWORD), ("g", wt.DWORD), ("h", wt.DWORD), ("i", wt.DWORD)]
+
+        info = ctypes.cast(p, ctypes.POINTER(F)).contents
+        return "%d.%d.%d.%d" % (info.ms >> 16, info.ms & 0xffff, info.ls >> 16, info.ls & 0xffff)
+    except Exception:
+        return None
+
+
+def version_info(pot_dir=None):
+    base = pot_dir or POT_DIR
+    return {
+        "gui_name": os.path.basename(os.path.normpath(base)),
+        "app_version": file_version(rel_path(base, "Potassium.exe")) or "",
+        "loader_version": file_version(rel_path(base, "bin/Potassium.exe")) or "",
+        "dll_version": file_version(rel_path(base, "bin/Potassium.dll")) or "",
+        "decompiler_version": file_version(rel_path(base, "bin/Decompiler.exe")) or "",
+    }
+
+
+def is_patched(state):
+    """True when the crack is fully active: files, hashes, hosts, certificate and server."""
+    if not isinstance(state, dict):
+        return False
+    checks = state.get("checks") if isinstance(state.get("checks"), dict) else state
+    return bool(checks.get("files") and checks.get("hashes") and checks.get("hosts")
+                and checks.get("ca") and checks.get("server"))
+
+
+# --------------------------------------------------------------------------- settings
+
+
+def load_settings():
+    """Crack settings from Potassium settings.json plus Config\\potassium-crack-settings.json."""
+    out = {}
+    for p in (SETTINGS_FILE, CRACK_SETTINGS_FILE):
+        j = read_json(p, {})
+        if not isinstance(j, dict):
+            continue
+        for k, v in j.items():
+            if k == "crack" and isinstance(v, dict):
+                for kk, vv in v.items():
+                    out["crack." + kk] = vv
+            elif isinstance(k, str) and k.startswith("crack."):
+                out[k] = v
+    return out
+
+
+def update_settings(**kv):
+    data = read_json(CRACK_SETTINGS_FILE, {})
+    if not isinstance(data, dict):
+        data = {}
+    data.update(kv)
+    return write_json_atomic(CRACK_SETTINGS_FILE, data, indent=2)
+
+
+# --------------------------------------------------------------------------- backups
+
+
+def backup_path(rel, backup_dir=None):
+    return os.path.join(backup_dir or BACKUP_DIR, *rel.split("/"))
+
+
+def manifest_path(backup_dir=None):
+    return os.path.join(backup_dir or BACKUP_DIR, "manifest.json")
+
+
+def load_manifest(backup_dir=None):
+    m = read_json(manifest_path(backup_dir), {})
+    if isinstance(m, dict) and isinstance(m.get("files"), dict):
+        return m
+    return {"files": {}}
+
+
+def save_manifest(manifest, backup_dir=None):
+    return write_json_atomic(manifest_path(backup_dir), manifest, indent=2)
+
+
+def _write_file(dst, data):
+    folder = os.path.dirname(dst)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    tmp = dst + ".new"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    try:
+        os.replace(tmp, dst)
+    except PermissionError:
+        old = dst + ".old"
+        try:
+            if os.path.exists(old):
+                os.remove(old)
+        except Exception:
+            old = dst + ".old.%d" % int(time.time())
+        os.rename(dst, old)
+        try:
+            os.replace(tmp, dst)
+        except Exception:
+            try:
+                os.rename(old, dst)
+            except Exception:
+                pass
+            raise
+    return sha256(data)
+
+
+def backup_files(pot_dir=None, backup_dir=None, force=False):
+    """Copy the original Potassium files to Backups\\ once. Returns {rel: backup_path}."""
+    base = pot_dir or POT_DIR
+    bdir = backup_dir or BACKUP_DIR
+    manifest = load_manifest(bdir)
+    out = {}
+    changed = False
+    for rel in REQUIRED_FILES:
+        src = rel_path(base, rel)
+        dst = backup_path(rel, bdir)
+        if not os.path.isfile(src):
+            continue
+        if os.path.isfile(dst) and not force:
+            out[rel] = dst
+            if rel not in manifest["files"]:
+                manifest["files"][rel] = {"sha256": sha256_file(dst), "size": os.path.getsize(dst), "ts": time.time()}
+                changed = True
+            continue
+        try:
+            data = open(src, "rb").read()
+            _write_file(dst, data)
+        except Exception:
+            continue
+        manifest["files"][rel] = {"sha256": sha256(data), "size": len(data), "ts": time.time()}
+        out[rel] = dst
+        changed = True
+    if changed or out:
+        manifest["pot_dir"] = base
+        manifest["ts"] = time.time()
+        save_manifest(manifest, bdir)
+    return out
+
+
+def restore_files(pot_dir=None, backup_dir=None, only_missing=True):
+    """Copy files back from Backups. Returns the list of restored relative paths."""
+    base = pot_dir or POT_DIR
+    bdir = backup_dir or BACKUP_DIR
+    restored = []
+    for rel in REQUIRED_FILES:
+        src = backup_path(rel, bdir)
+        dst = rel_path(base, rel)
+        if not os.path.isfile(src):
+            continue
+        if os.path.isfile(dst):
+            if only_missing:
+                continue
+            if sha256_file(dst) == sha256_file(src):
+                continue
+        try:
+            _write_file(dst, open(src, "rb").read())
+        except Exception:
+            continue
+        restored.append(rel)
+    return restored
+
+
+# --------------------------------------------------------------------------- hosts
+
+
+def _host_line_ip(line):
+    s = line.strip()
+    if not s or s.startswith("#"):
+        return None, None
+    parts = s.split("#", 1)[0].split()
+    if len(parts) < 2:
+        return None, None
+    return parts[0], [p.lower() for p in parts[1:]]
+
+
+def _strip_hosts_block(lines):
+    out = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        s = lines[i].strip()
+        if s.startswith("#") and HOSTS_MARK in s and "end" not in s.lower():
+            explicit_end = "start" in s.lower()
+            i += 1
+            if explicit_end:
+                while i < n:
+                    s2 = lines[i].strip()
+                    i += 1
+                    if s2.startswith("#") and HOSTS_MARK in s2 and "end" in s2.lower():
+                        break
+            else:
+                while i < n:
+                    ip, hosts = _host_line_ip(lines[i])
+                    if ip is not None and any(h in HOSTNAMES for h in hosts):
+                        i += 1
+                        continue
+                    break
+            continue
+        out.append(lines[i])
+        i += 1
+    return out
+
+
+def hosts_check_text(text):
+    """Check a hosts file body. Returns {ok, present, mapped, missing, stale}."""
+    lines = text.splitlines()
+    present = any(l.strip().startswith("#") and HOSTS_MARK in l for l in lines)
+    ips = {}
+    for line in lines:
+        ip, hosts = _host_line_ip(line)
+        if ip is None:
+            continue
+        for h in hosts:
+            if h in HOSTNAMES:
+                ips.setdefault(h, []).append(ip)
+    mapped, missing, stale = [], [], []
+    for h in HOSTNAMES:
+        got = ips.get(h) or []
+        if HOSTS_IP in got:
+            mapped.append(h)
+        elif got:
+            stale.append({"host": h, "ips": got})
+        else:
+            missing.append(h)
+        bad = [ip for ip in got if ip != HOSTS_IP]
+        if bad and not any(s["host"] == h for s in stale):
+            stale.append({"host": h, "ips": bad})
+    ok = present and not missing and not stale and len(mapped) == len(HOSTNAMES)
+    return {"ok": ok, "present": present, "mapped": mapped, "missing": missing, "stale": stale}
+
+
+def hosts_apply_text(text, enable=True):
+    """Return (new_text, changed). Adds or removes the marked POTASSIUM-CRACK block."""
+    if enable and hosts_check_text(text)["ok"]:
+        return text, False
+    lines = _strip_hosts_block(text.splitlines())
+    body = []
+    for line in lines:
+        ip, hosts = _host_line_ip(line)
+        if ip is not None and any(h in HOSTNAMES for h in hosts):
+            continue
+        body.append(line)
+    while body and not body[-1].strip():
+        body.pop()
+    if enable:
+        if body:
+            body.append("")
+        body.append(HOSTS_START)
+        for h in HOSTNAMES:
+            body.append("%s %s" % (HOSTS_IP, h))
+        body.append(HOSTS_END)
+    new_text = ("\n".join(body) + "\n") if body else ""
+    return new_text, new_text != text
+
+
+def hosts_check(path=None):
+    p = path or HOSTS_FILE
+    try:
+        with open(p, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except Exception as e:
+        return {"ok": False, "present": False, "mapped": [], "missing": list(HOSTNAMES), "stale": [],
+                "error": str(e), "path": p}
+    st = hosts_check_text(text)
+    st["path"] = p
+    st["error"] = None
+    return st
+
+
+def hosts_write(text, path=None, backup_dir=None):
+    """Write the hosts file safely. Keeps the first original in Backups\\hosts.orig."""
+    p = path or HOSTS_FILE
+    bdir = backup_dir or BACKUP_DIR
+    if os.path.isfile(p):
+        orig = os.path.join(bdir, "hosts.orig")
+        try:
+            if not os.path.exists(orig):
+                os.makedirs(bdir, exist_ok=True)
+                shutil.copyfile(p, orig)
+        except Exception:
+            pass
+    folder = os.path.dirname(p) or "."
+    tmp = os.path.join(folder, "hosts.potassium-crack.new")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        try:
+            os.replace(tmp, p)
+        except Exception:
+            try:
+                os.remove(tmp)
+            except Exception:
+                pass
+            with open(p, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        return True
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+        return False
+
+
+def flush_dns():
+    try:
+        r = subprocess.run(["ipconfig", "/flushdns"], capture_output=True, creationflags=NO_WINDOW, timeout=30)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def hosts_block(enable, path=None, backup_dir=None, flush=True):
+    """Add or remove the POTASSIUM-CRACK hosts block. Returns a result dict."""
+    p = path or HOSTS_FILE
+    try:
+        with open(p, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except Exception as e:
+        return {"ok": False, "changed": False, "detail": "hosts read failed: %s" % e, "state": hosts_check(p)}
+    new_text, changed = hosts_apply_text(text, enable)
+    if not changed:
+        st = hosts_check_text(new_text)
+        st["path"] = p
+        if enable:
+            ok = bool(st["ok"])
+            detail = "hosts block already set" if ok else "hosts block is not right"
+        else:
+            ok = not st["present"] and not st["mapped"] and not st["stale"]
+            detail = "hosts block already removed" if ok else "hosts block is still there"
+        return {"ok": ok, "changed": False, "detail": detail, "state": st}
+    if not hosts_write(new_text, p, backup_dir):
+        return {"ok": False, "changed": False, "detail": "hosts write failed (run as admin)", "state": hosts_check(p)}
+    if flush:
+        flush_dns()
+    st = hosts_check_text(new_text)
+    st["path"] = p
+    if enable:
+        ok = bool(st["ok"])
+        detail = "hosts block added" if ok else "hosts block was written but is not right"
+    else:
+        ok = not st["present"] and not st["mapped"] and not st["stale"]
+        detail = "hosts block removed" if ok else "hosts block is still there"
+    return {"ok": ok, "changed": True, "detail": detail, "state": st}
+
+
+# --------------------------------------------------------------------------- certificate
+
+
+def cert_der(cert_path):
+    """DER bytes of a PEM or DER certificate (first certificate in the file)."""
+    data = open(cert_path, "rb").read()
+    if b"-----BEGIN CERTIFICATE-----" in data:
+        text = data.decode("ascii", "replace")
+        parts = []
+        inside = False
+        for line in text.splitlines():
+            if "-----BEGIN CERTIFICATE-----" in line:
+                inside = True
+                continue
+            if "-----END CERTIFICATE-----" in line:
+                break
+            if inside:
+                parts.append(line.strip())
+        return base64.b64decode("".join(parts))
+    return data
+
+
+def cert_thumbprint(cert_path):
+    """SHA-1 thumbprint (40 uppercase hex chars) of the certificate, like certutil shows it."""
+    try:
+        return hashlib.sha1(cert_der(cert_path)).hexdigest().upper()
+    except Exception:
+        return ""
+
+
+def ca_cert_path():
+    if CA_CERT and os.path.isfile(CA_CERT):
+        return CA_CERT
+    pot_root = os.path.dirname(REPO_DIR)
+    cands = [
+        os.path.join(CONFIG_DIR, "ca.crt"),
+        os.path.join(REPO_DIR, "certs", "ca.crt"),
+        os.path.join(REPO_DIR, "ca.crt"),
+        os.path.join(pot_root, "https", "ca.crt"),
+        os.path.join(pot_root, "https", "certs", "ca.crt"),
+    ]
+    for c in cands:
+        if c and os.path.isfile(c):
+            return c
+    return cands[3]
+
+
+def certutil(args, timeout=60):
+    exe = shutil.which("certutil") or "certutil"
+    try:
+        r = subprocess.run([exe] + list(args), capture_output=True, text=True, creationflags=NO_WINDOW, timeout=timeout)
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    except Exception as e:
+        return -1, str(e)
+
+
+def cert_in_store(user, thumbprint):
+    """True when the thumbprint is in the Root store (CurrentUser when user=True, else LocalMachine)."""
+    tp = (thumbprint or "").replace(" ", "").upper()
+    if len(tp) != 40:
+        return False
+    try:
+        import winreg
+    except Exception:
+        return False
+    root = winreg.HKEY_CURRENT_USER if user else winreg.HKEY_LOCAL_MACHINE
+    path = r"SOFTWARE\Microsoft\SystemCertificates\Root\Certificates\%s" % tp
+    try:
+        with winreg.OpenKey(root, path):
+            return True
+    except Exception:
+        return False
+
+
+def ca_trusted(cert_path=None):
+    cert = cert_path or ca_cert_path()
+    tp = cert_thumbprint(cert) if cert and os.path.isfile(cert) else ""
+    if not tp:
+        return {"ok": False, "machine": False, "user": False, "thumbprint": "", "cert": cert,
+                "detail": "ca.crt not found"}
+    machine = cert_in_store(False, tp)
+    user = cert_in_store(True, tp)
+    detail = "trusted" if (machine or user) else "not trusted"
+    return {"ok": machine or user, "machine": machine, "user": user, "thumbprint": tp, "cert": cert, "detail": detail}
+
+
+def ca_trust(enable=True, cert_path=None, stores="both"):
+    """Add or remove the local certificate in the Root store (machine and user)."""
+    cert = cert_path or ca_cert_path()
+    if not cert or not os.path.isfile(cert):
+        return {"ok": False, "machine": False, "user": False, "detail": "ca.crt not found", "cert": cert}
+    tp = cert_thumbprint(cert)
+    want_machine = stores in ("both", "machine")
+    want_user = stores in ("both", "user")
+    if enable:
+        if want_machine:
+            certutil(["-addstore", "-f", "Root", cert])
+        if want_user:
+            certutil(["-user", "-addstore", "-f", "Root", cert])
+    else:
+        if want_machine:
+            certutil(["-delstore", "Root", tp])
+        if want_user:
+            certutil(["-user", "-delstore", "Root", tp])
+    res = ca_trusted(cert)
+    if not enable:
+        ok = not res["machine"] and not res["user"]
+        return {"ok": ok, "machine": res["machine"], "user": res["user"], "thumbprint": tp, "cert": cert,
+                "detail": "certificate removed" if ok else "certificate is still trusted"}
+    if res["machine"] and res["user"]:
+        detail = "trusted (machine + user)"
+    elif res["user"]:
+        detail = "trusted (user only)"
+    elif res["machine"]:
+        detail = "trusted (machine only)"
+    else:
+        detail = "could not trust the certificate (run as admin)"
+    res["detail"] = detail
+    return res
+
+
+# --------------------------------------------------------------------------- server process
+
+
+def pythonw_exe():
+    cands = []
+    exe = sys.executable or ""
+    if exe:
+        d, n = os.path.split(exe)
+        if n.lower() == "pythonw.exe":
+            cands.append(exe)
+        else:
+            cands.append(os.path.join(d, "pythonw.exe"))
+    w = shutil.which("pythonw")
+    if w:
+        cands.append(w)
+    if exe and not getattr(sys, "frozen", False):
+        cands.append(exe)
+    for c in cands:
+        if c and os.path.isfile(c):
+            return c
+    return "pythonw"
+
+
+def read_pid_file(path=None):
+    p = path or PID_FILE
+    j = read_json(p, {})
+    if isinstance(j, dict) and j.get("pid"):
+        return j
+    return None
+
+
+def write_pid_file(pid, version=None, port=None, api_port=None, wss_port=None, path=None, script=None):
+    p = path or PID_FILE
+    data = {
+        "pid": int(pid),
+        "version": version or CRACK_VERSION,
+        "port": int(port or SERVER_PORT),
+        "api_port": int(api_port or API_PORT),
+        "wss_port": int(wss_port or WSS_PORT),
+        "script": script or SERVER_SCRIPT,
+        "ts": time.time(),
+    }
+    if not write_json_atomic(p, data, indent=2):
+        return None
+    return data
+
+
+def remove_pid_file(path=None):
+    try:
+        os.remove(path or PID_FILE)
+    except Exception:
+        pass
+
+
+def pid_alive(pid):
+    try:
+        pid = int(pid)
+    except Exception:
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            h = k32.OpenProcess(0x1000, False, pid)
+            if not h:
+                return False
+            code = ctypes.c_ulong()
+            ok = k32.GetExitCodeProcess(h, ctypes.byref(code))
+            k32.CloseHandle(h)
+            return bool(ok) and code.value == 259
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def pid_name(pid):
+    if os.name != "nt":
+        return ""
+    try:
+        r = subprocess.run(["tasklist", "/FI", "PID eq %d" % int(pid), "/FO", "CSV", "/NH"],
+                           capture_output=True, text=True, creationflags=NO_WINDOW, timeout=20)
+        lines = (r.stdout or "").strip().splitlines()
+        if not lines:
+            return ""
+        first = lines[0].split(",")[0].strip('"')
+        return "" if first.lower().startswith("info:") else first
+    except Exception:
+        return ""
+
+
+def _is_our_process(name):
+    n = (name or "").lower()
+    return (not n) or ("python" in n) or ("authsrv" in n)
+
+
+def port_listening(port=None, host=SERVER_HOST, timeout=0.3):
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        try:
+            s.connect((host, int(port or SERVER_PORT)))
+            return True
+        finally:
+            s.close()
+    except Exception:
+        return False
+
+
+def server_status(port=None, pid_file=None):
+    p = pid_file or PID_FILE
+    info = read_pid_file(p)
+    port = int(port or (info or {}).get("port") or SERVER_PORT)
+    if not info:
+        return {"running": False, "pid": None, "version": None, "port": port, "pid_alive": False,
+                "pid_name": "", "listening": False, "pid_file": p, "ts": None}
+    pid = info.get("pid")
+    alive = pid_alive(pid)
+    name = pid_name(pid) if alive else ""
+    if alive and not _is_our_process(name):
+        alive = False
+    listening = port_listening(port) if alive else False
+    return {"running": bool(alive and listening), "pid": pid, "version": info.get("version"), "port": port,
+            "pid_alive": bool(alive), "pid_name": name, "listening": listening, "pid_file": p, "ts": info.get("ts")}
+
+
+def server_start(pot_dir=None, port=None, api_port=None, wss_port=None, pid_file=None, script=None, wait=8.0):
+    """Start authsrv.py hidden (pythonw) and wait until the port answers."""
+    st = server_status(port=port, pid_file=pid_file)
+    if st["running"]:
+        return {"ok": True, "started": False, "detail": "server already running", "status": st}
+    script = script or SERVER_SCRIPT
+    if not os.path.isfile(script):
+        return {"ok": False, "started": False, "detail": "authsrv.py not found", "status": st}
+    py = pythonw_exe()
+    pid_path = pid_file or PID_FILE
+    cmd = [py, script,
+           "--host", SERVER_HOST,
+           "--port", str(int(port or SERVER_PORT)),
+           "--api-port", str(int(api_port or API_PORT)),
+           "--wss-port", str(int(wss_port or WSS_PORT)),
+           "--pot-dir", pot_dir or POT_DIR,
+           "--pid-file", pid_path]
+    env = dict(os.environ)
+    for k in list(env):
+        if k.startswith("_PYI_") or k.startswith("_MEI"):
+            env.pop(k, None)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    try:
+        flags = NO_WINDOW | NEW_PROCESS_GROUP
+        proc = subprocess.Popen(cmd, cwd=REPO_DIR, env=env, creationflags=flags, close_fds=True,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as e:
+        return {"ok": False, "started": False, "detail": "start failed: %s" % e, "status": st}
+    write_pid_file(proc.pid, version=CRACK_VERSION, port=port, api_port=api_port, wss_port=wss_port,
+                   path=pid_path, script=script)
+    deadline = time.time() + max(0.0, float(wait))
+    while time.time() < deadline:
+        time.sleep(0.3)
+        st = server_status(port=port, pid_file=pid_path)
+        if st["running"]:
+            return {"ok": True, "started": True, "detail": "server started (pid %d)" % proc.pid, "status": st}
+        if proc.poll() is not None:
+            break
+    st = server_status(port=port, pid_file=pid_path)
+    return {"ok": bool(st["running"]), "started": proc.poll() is None, "pid": proc.pid,
+            "detail": "server did not start (check authsrv.log)", "status": st}
+
+
+def server_stop(pid_file=None):
+    p = pid_file or PID_FILE
+    info = read_pid_file(p)
+    if not info:
+        remove_pid_file(p)
+        return {"ok": True, "stopped": False, "detail": "server not running", "pid": None}
+    pid = int(info.get("pid") or 0)
+    alive = pid_alive(pid)
+    name = pid_name(pid) if alive else ""
+    ours = _is_our_process(name)
+    if alive and ours:
+        if os.name == "nt":
+            try:
+                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                               creationflags=NO_WINDOW, timeout=30)
+            except Exception:
+                pass
+        else:
+            try:
+                os.kill(pid, 15)
+            except Exception:
+                pass
+        deadline = time.time() + 5.0
+        while time.time() < deadline and pid_alive(pid):
+            time.sleep(0.2)
+    remove_pid_file(p)
+    still = pid_alive(pid) and _is_our_process(pid_name(pid))
+    return {"ok": not still, "stopped": bool(alive and ours), "pid": pid,
+            "detail": "server stopped" if not still else "could not stop pid %d" % pid}
+
+
+def server_restart(pot_dir=None, port=None, api_port=None, wss_port=None, pid_file=None, wait=8.0):
+    server_stop(pid_file=pid_file)
+    return server_start(pot_dir=pot_dir, port=port, api_port=api_port, wss_port=wss_port, pid_file=pid_file, wait=wait)
+
+
+# --------------------------------------------------------------------------- verify
+
+
+def verify(pot_dir=None, hosts_path=None, cert_path=None, check_server=True, pid_file=None):
+    """Full local check. Returns a report dict with checks, files, hosts, ca, server and problems."""
+    base = pot_dir or POT_DIR
+    expected = load_expected_hashes()
+    files = {}
+    missing = []
+    hash_bad = []
+    for rel in REQUIRED_FILES:
+        p = rel_path(base, rel)
+        info = {"path": p, "exists": os.path.isfile(p), "size": None, "sha256": None,
+                "expected": None, "hash_ok": None, "version": None}
+        exp = expected.get(rel)
+        if exp:
+            info["expected"] = exp["sha256"]
+        if info["exists"]:
+            try:
+                data = open(p, "rb").read()
+                info["size"] = len(data)
+                info["sha256"] = sha256(data)
+            except Exception as e:
+                info["error"] = str(e)
+            info["version"] = file_version(p)
+            if exp and info["sha256"]:
+                info["hash_ok"] = info["sha256"] == exp["sha256"]
+                if not info["hash_ok"]:
+                    hash_bad.append(rel)
+        else:
+            missing.append(rel)
+            if exp:
+                info["hash_ok"] = False
+        files[rel] = info
+    hosts = hosts_check(hosts_path)
+    ca = ca_trusted(cert_path)
+    if check_server:
+        server = server_status(pid_file=pid_file)
+    else:
+        server = {"running": False, "checked": False, "pid": None, "version": None, "port": SERVER_PORT}
+    has_expected = bool(expected)
+    checks = {
+        "files": not missing,
+        "hashes": (not hash_bad) if has_expected else True,
+        "hosts": bool(hosts.get("ok")),
+        "ca": bool(ca.get("ok")),
+        "server": bool(server.get("running")),
+    }
+    problems = []
+    if missing:
+        problems.append("missing files: " + ", ".join(missing))
+    if hash_bad:
+        problems.append("file hash changed: " + ", ".join(hash_bad))
+    if not checks["hosts"]:
+        problems.append("hosts block is missing or wrong")
+    if not checks["ca"]:
+        problems.append("local certificate is not trusted")
+    if check_server and not checks["server"]:
+        problems.append("local auth server is not running")
+    patched = all(checks.values())
+    return {
+        "ok": patched,
+        "patched": patched,
+        "ts": time.time(),
+        "crack_version": CRACK_VERSION,
+        "pot_dir": base,
+        "gui_name": os.path.basename(os.path.normpath(base)),
+        "app_version": (files.get("Potassium.exe") or {}).get("version") or "",
+        "checks": checks,
+        "files": files,
+        "missing": missing,
+        "hash_bad": hash_bad,
+        "has_expected_hashes": has_expected,
+        "hosts": hosts,
+        "ca": ca,
+        "server": server,
+        "problems": problems,
+    }
+
+
+# --------------------------------------------------------------------------- local session (user.bin)
+
+FAKE_USERNAME = "local"
+APP_DATA_DIR = os.environ.get("POTASSIUM_APP_DATA") or os.path.join(
+    os.environ.get("APPDATA", r"C:\Users\Administrator\AppData\Roaming"), "com.pot.potassium-tauri")
+USER_BIN = os.environ.get("POTASSIUM_USER_BIN") or os.path.join(APP_DATA_DIR, "user.bin")
+
+
+def user_bin_path():
+    return USER_BIN
+
+
+def _b64url(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def fake_jwt(username=None, days=3650):
+    """Fake three-part JWT with a numeric exp far in the future. The local app
+    only checks that exp is a number in the future, not the signature."""
+    now = int(time.time())
+    user = username or FAKE_USERNAME
+    header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    payload = _b64url(json.dumps({"sub": user, "username": user, "iat": now, "exp": now + int(days) * 86400},
+                                 separators=(",", ":")).encode())
+    sig = _b64url(hashlib.sha256(("potassium-local-session-" + payload).encode()).digest())
+    return header + "." + payload + "." + sig
+
+
+def user_bin_status(path=None):
+    """Check user.bin. ok=True when it holds a session with a future numeric exp."""
+    p = path or USER_BIN
+    j = read_json(p, {})
+    if not isinstance(j, dict) or not j.get("jwt"):
+        return {"ok": False, "exists": os.path.isfile(p), "path": p, "username": None, "exp": None,
+                "detail": "user.bin missing"}
+    exp = None
+    try:
+        part = str(j.get("jwt")).split(".")[1]
+        part += "=" * (-len(part) % 4)
+        exp = json.loads(base64.urlsafe_b64decode(part.encode("ascii"))).get("exp")
+    except Exception:
+        exp = None
+    ok = isinstance(exp, (int, float)) and exp > time.time()
+    return {"ok": ok, "exists": True, "path": p, "username": j.get("username"), "exp": exp,
+            "detail": "local session ok" if ok else "user.bin session is not valid"}
+
+
+def write_user_bin(path=None, backup_dir=None, username=None, force=False):
+    """Write a fake local session in user.bin so Potassium skips the login screen.
+    The first real user.bin is kept in Backups\\user.bin.orig."""
+    p = path or USER_BIN
+    bdir = backup_dir or BACKUP_DIR
+    st = user_bin_status(p)
+    if st["ok"] and not force:
+        return {"ok": True, "changed": False, "path": p, "detail": "user.bin already has a valid session", "state": st}
+    if os.path.isfile(p):
+        orig = os.path.join(bdir, "user.bin.orig")
+        try:
+            if not os.path.exists(orig):
+                os.makedirs(bdir, exist_ok=True)
+                shutil.copyfile(p, orig)
+        except Exception:
+            pass
+    user = username or FAKE_USERNAME
+    data = {"jwt": fake_jwt(user), "username": user}
+    try:
+        folder = os.path.dirname(p)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        tmp = p + ".new"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, p)
+    except Exception as e:
+        return {"ok": False, "changed": False, "path": p, "detail": "user.bin write failed: %s" % e,
+                "state": user_bin_status(p)}
+    st = user_bin_status(p)
+    return {"ok": bool(st["ok"]), "changed": True, "path": p, "detail": "fake local session written", "state": st}
+
+
+def restore_user_bin(path=None, backup_dir=None):
+    """Put the original user.bin back from Backups\\user.bin.orig. With no backup,
+    remove user.bin only when it is our fake local session."""
+    p = path or USER_BIN
+    bdir = backup_dir or BACKUP_DIR
+    orig = os.path.join(bdir, "user.bin.orig")
+    try:
+        if os.path.isfile(orig):
+            folder = os.path.dirname(p)
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            shutil.copyfile(orig, p)
+            return {"ok": True, "restored": True, "path": p, "detail": "user.bin restored from backup"}
+        st = user_bin_status(p)
+        if st["exists"] and (st.get("username") or "").lower() == FAKE_USERNAME:
+            os.remove(p)
+            return {"ok": True, "restored": False, "path": p, "detail": "fake user.bin removed"}
+        return {"ok": True, "restored": False, "path": p, "detail": "no user.bin backup (nothing to restore)"}
+    except Exception as e:
+        return {"ok": False, "restored": False, "path": p, "detail": "user.bin restore failed: %s" % e}
+
+
+# --------------------------------------------------------------------------- task and watcher
+
+TASK_NAME = "PotassiumAutoPatch"
+WATCHER_EXE = "PotassiumAutoPatch.exe"
+WATCHER_SCRIPT = "potassium_autopatch.py"
+
+
+def crack_dir():
+    """Folder with the installed crack runtime files (Crack)."""
+    return os.environ.get("POTASSIUM_CRACK_DIR") or os.path.join(POT_LOCAL_DIR, "Crack")
+
+
+def _run_hidden(cmd, timeout=60):
+    try:
+        r = subprocess.run(cmd, capture_output=True, creationflags=NO_WINDOW, timeout=timeout)
+        return r.returncode, ((r.stdout or b"") + (r.stderr or b"")).decode("utf-8", "replace").strip()
+    except Exception as e:
+        return -1, str(e)
+
+
+def _child_env():
+    env = dict(os.environ)
+    for k in list(env):
+        if k.startswith("_PYI_") or k.startswith("_MEI"):
+            env.pop(k, None)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
+def _xml_escape(s):
+    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def task_xml(task_name, command, arguments, user):
+    """Task Scheduler XML: at logon and every 2 minutes, no time limit."""
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    return (
+        '<?xml version="1.0" encoding="UTF-16"?>\n'
+        '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        '  <RegistrationInfo>\n'
+        '    <Date>%s</Date>\n'
+        '    <Author>%s</Author>\n'
+        '    <URI>\\%s</URI>\n'
+        '  </RegistrationInfo>\n'
+        '  <Principals>\n'
+        '    <Principal id="Author">\n'
+        '      <UserId>%s</UserId>\n'
+        '      <LogonType>InteractiveToken</LogonType>\n'
+        '    </Principal>\n'
+        '  </Principals>\n'
+        '  <Settings>\n'
+        '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n'
+        '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n'
+        '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n'
+        '    <IdleSettings>\n'
+        '      <Duration>PT10M</Duration>\n'
+        '      <WaitTimeout>PT1H</WaitTimeout>\n'
+        '      <StopOnIdleEnd>false</StopOnIdleEnd>\n'
+        '      <RestartOnIdle>false</RestartOnIdle>\n'
+        '    </IdleSettings>\n'
+        '    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n'
+        '  </Settings>\n'
+        '  <Triggers>\n'
+        '    <TimeTrigger>\n'
+        '      <StartBoundary>%s</StartBoundary>\n'
+        '      <Repetition>\n'
+        '        <Interval>PT2M</Interval>\n'
+        '        <StopAtDurationEnd>false</StopAtDurationEnd>\n'
+        '      </Repetition>\n'
+        '    </TimeTrigger>\n'
+        '    <LogonTrigger>\n'
+        '      <Enabled>true</Enabled>\n'
+        '    </LogonTrigger>\n'
+        '  </Triggers>\n'
+        '  <Actions Context="Author">\n'
+        '    <Exec>\n'
+        '      <Command>%s</Command>\n'
+        '      <Arguments>%s</Arguments>\n'
+        '    </Exec>\n'
+        '  </Actions>\n'
+        '</Task>\n'
+    ) % (now, user, task_name, user, now, _xml_escape(command), _xml_escape(arguments))
+
+
+def pythonw_for_watcher():
+    """pythonw.exe used to run authsrv.py or potassium_autopatch.py as a script."""
+    exe = sys.executable or ""
+    cands = []
+    w = shutil.which("pythonw")
+    if w:
+        cands.append(w)
+    if exe and not getattr(sys, "frozen", False):
+        cands.append(os.path.join(os.path.dirname(exe), "pythonw.exe"))
+    for c in (r"C:\Program Files\Python314\pythonw.exe", r"C:\Program Files\Python313\pythonw.exe",
+              r"C:\Program Files\Python312\pythonw.exe"):
+        cands.append(c)
+    if exe and not getattr(sys, "frozen", False):
+        cands.append(exe)
+    for c in cands:
+        if c and os.path.isfile(c):
+            return c
+    return ""
+
+
+def _watcher_command(pot_dir=None):
+    """(command, arguments, kind) for the watcher, or (None, None, '')."""
+    pot = pot_dir or POT_DIR
+    exe_path = os.path.join(pot, "Potassium.exe")
+    cdir = crack_dir()
+    frozen = os.path.join(cdir, WATCHER_EXE)
+    if os.path.isfile(frozen):
+        return frozen, '--exe "%s"' % exe_path, "exe"
+    script = os.path.join(cdir, WATCHER_SCRIPT)
+    py = pythonw_for_watcher()
+    if os.path.isfile(script) and py:
+        return py, '"%s" --exe "%s"' % (script, exe_path), "pythonw"
+    return None, None, ""
+
+
+def task_create(pot_dir=None):
+    """Register the hidden PotassiumAutoPatch task (XML, then logon task, then HKCU Run key)."""
+    command, args, kind = _watcher_command(pot_dir)
+    if not command:
+        return {"ok": False, "detail": "watcher not found in %s" % crack_dir()}
+    cdir = crack_dir()
+    user = "%s\\%s" % (os.environ.get("USERDOMAIN", ""), os.environ.get("USERNAME", ""))
+    xml_path = os.path.join(cdir, "potassium-autopatch-task.xml")
+    rc, out = -1, ""
+    try:
+        os.makedirs(cdir, exist_ok=True)
+        with open(xml_path, "w", encoding="utf-16") as f:
+            f.write(task_xml(TASK_NAME, command, args, user))
+        rc, out = _run_hidden(["schtasks", "/Create", "/TN", TASK_NAME, "/XML", xml_path, "/F"])
+    except Exception as e:
+        rc, out = -1, str(e)
+    method = "task xml" if rc == 0 else ""
+    if rc != 0:
+        rc2, out2 = _run_hidden(["schtasks", "/Create", "/TN", TASK_NAME,
+                                 "/TR", '"%s" %s' % (command, args),
+                                 "/SC", "ONLOGON", "/RL", "LIMITED", "/F"])
+        if rc2 == 0:
+            method = "logon task"
+        else:
+            try:
+                import winreg
+                with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,
+                                        r"Software\Microsoft\Windows\CurrentVersion\Run",
+                                        0, winreg.KEY_SET_VALUE) as k:
+                    winreg.SetValueEx(k, TASK_NAME, 0, winreg.REG_SZ, '"%s" %s' % (command, args))
+                method = "run key"
+            except Exception as e:
+                return {"ok": False, "detail": "task register failed: %s" % (out or out2 or e)[:200]}
+    return {"ok": True, "task": TASK_NAME, "method": method, "exe": command, "args": args, "kind": kind,
+            "xml": xml_path, "detail": "task %s registered (%s)" % (TASK_NAME, method)}
+
+
+def task_status():
+    rc, out = _run_hidden(["schtasks", "/Query", "/TN", TASK_NAME])
+    return {"ok": rc == 0, "exists": rc == 0, "task": TASK_NAME,
+            "detail": "task exists" if rc == 0 else "task not found"}
+
+
+def task_delete():
+    """Delete the PotassiumAutoPatch task and the HKCU Run key fallback."""
+    rc, out = _run_hidden(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"])
+    run_key = False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run",
+                            0, winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, TASK_NAME)
+            run_key = True
+    except Exception:
+        pass
+    if rc == 0:
+        detail = "task deleted"
+    elif run_key:
+        detail = "run key removed"
+    else:
+        detail = "task not found"
+    return {"ok": True, "deleted": rc == 0 or run_key, "detail": detail}
+
+
+def watcher_start(pot_dir=None):
+    """Start the watcher hidden (PotassiumAutoPatch.exe, or pythonw + script)."""
+    command, args, kind = _watcher_command(pot_dir)
+    if not command:
+        return {"ok": False, "detail": "watcher not found in %s" % crack_dir()}
+    cdir = crack_dir()
+    if kind == "exe":
+        cmd = [command, "--exe", os.path.join(pot_dir or POT_DIR, "Potassium.exe")]
+    else:
+        cmd = [command, os.path.join(cdir, WATCHER_SCRIPT), "--exe", os.path.join(pot_dir or POT_DIR, "Potassium.exe")]
+    try:
+        proc = subprocess.Popen(cmd, cwd=cdir, creationflags=NO_WINDOW | NEW_PROCESS_GROUP, close_fds=True,
+                                env=_child_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+    except Exception as e:
+        return {"ok": False, "detail": "watcher start failed: %s" % e}
+    pid_file = os.path.join(CONFIG_DIR, "potassium-watcher.pid")
+    write_json_atomic(pid_file, {"pid": proc.pid, "kind": kind, "ts": time.time()}, indent=2)
+    return {"ok": True, "pid": proc.pid, "kind": kind, "detail": "watcher started (pid %d)" % proc.pid}
+
+
+def watcher_stop(timeout=30):
+    """Stop the watcher: PotassiumAutoPatch.exe, the saved pythonw pid, or any
+    python process running potassium_autopatch.py."""
+    stopped = []
+    rc, out = _run_hidden(["taskkill", "/IM", WATCHER_EXE, "/T", "/F"], timeout=timeout)
+    if rc == 0:
+        stopped.append(WATCHER_EXE)
+    pid_file = os.path.join(CONFIG_DIR, "potassium-watcher.pid")
+    info = read_json(pid_file, {})
+    pid = info.get("pid") if isinstance(info, dict) else None
+    if pid and pid_alive(pid) and "python" in (pid_name(pid) or "").lower():
+        _run_hidden(["taskkill", "/PID", str(pid), "/T", "/F"], timeout=timeout)
+        stopped.append("pid %s" % pid)
+    try:
+        os.remove(pid_file)
+    except Exception:
+        pass
+    if os.name == "nt":
+        ps = ("Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe' OR Name='python.exe'\" | "
+              "Where-Object { $_.CommandLine -like '*potassium_autopatch.py*' } | "
+              "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }")
+        try:
+            r = subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+                               capture_output=True, creationflags=NO_WINDOW, timeout=20)
+            if r.returncode == 0:
+                stopped.append("python watcher")
+        except Exception:
+            pass
+    return {"ok": True, "stopped": stopped,
+            "detail": "watcher stopped" if stopped else "watcher not running"}
+
+
+def setup_task_watcher(pot_dir=None, start=True):
+    """Register the PotassiumAutoPatch task and start the watcher hidden."""
+    t = task_create(pot_dir=pot_dir)
+    out = {"ok": t.get("ok", False), "task": t, "watcher": None, "detail": t.get("detail") or ""}
+    if not t.get("ok"):
+        return out
+    if start:
+        w = watcher_start(pot_dir=pot_dir)
+        out["watcher"] = w
+        out["ok"] = bool(t.get("ok") and w.get("ok"))
+        out["detail"] = "%s; %s" % (t.get("detail"), w.get("detail"))
+    return out
