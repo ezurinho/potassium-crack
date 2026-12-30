@@ -2,6 +2,8 @@
 
 Local auth server for Potassium 2.7.x on Windows. No sign in, no VPN, no real account. Made by Ezur746.
 
+Current version: **0.2.0** (in-app panel, self-update hash handling, Repair from the panel).
+
 Potassium is a Tauri app (`Potassium.exe`) plus an executor (`bin\Potassium.dll`). It logs in over HTTPS and then opens a TLS WebSocket to `auth-3430394859384.potassium.pro` to unlock scripts. This crack answers both on your own PC.
 
 ## How it works
@@ -19,26 +21,35 @@ What this crack does **not** do: it does not patch Potassium binaries, does not 
 
 | File | What it does |
 |---|---|
-| `potassium_core.py` | Constants and helpers: install check, hashes, versions, backups, hosts block, certificate trust, server start/stop, `verify()` report. |
-| `potassium_autopatch.py` | Hidden watcher: heartbeat, auto-update, auto-repair, Crack Agent, restore/uninstall requests. |
+| `potassium_core.py` | Constants and helpers: install check, hashes, live `/hashes` cache, versions, backups, hosts block, certificate trust, server start/stop, panel token and WebView2 policy helpers, `verify()` report. |
+| `potassium_autopatch.py` | Hidden watcher: heartbeat, auto-update, auto-repair, Crack Agent, restore/uninstall requests, in-app panel bridge, Repair/Diagnose/Update check requests. |
 | `authsrv.py` | Local auth server launcher. Imports `..\https\api_server.py` and `..\wss\wss_auth.py` and puts one TLS listener on port 443. |
 | `crack_ui.js` | Crack panel source (plain JS, `data-mc` attributes, no framework). |
-| `hashes.json` | Expected SHA-256 for the Potassium install files and the `/hashes` map for the local API. |
+| `panel_bridge.py` | Hidden in-app panel helper: injects `panel.js` into the Potassium window through WebView2 CDP and serves the local control API on `127.0.0.1:18445` with a random token. |
+| `panel.js` | In-app **Potassium Crack** button and panel (Repair, Diagnose, Run agent now, Check for update, Start watcher, Uninstall). |
+| `hashes.json` | Expected SHA-256 for the Potassium install files (with accepted/known hashes for the live 2.7.6 files) and the `/hashes` map for the local API. |
 | `version.json` | Update manifest template for GitHub releases. |
-| `notes_v0.1.0.md` | Release notes template. |
-| `installer/PotassiumSetup.py` | Installer and repair app: fake `user.bin`, single auth-host block, CA in CurrentUser Root, hidden server and watcher. GUI has Install and Repair buttons. `--repair`, `--silent`, `--test DIR` modes. |
+| `notes_v0.2.0.md` | Release notes template. |
+| `installer/PotassiumSetup.py` | Installer and repair app: fake `user.bin`, single auth-host block, CA in CurrentUser Root, hidden server, watcher, WebView2 CDP policy and panel bridge. GUI has Install and Repair buttons. `--repair`, `--silent`, `--test DIR` modes. |
 | `fix/Arreglar-Potassium.py` | Fallback one-click fix and diagnose. Never closes Potassium unless `--close`. Version guard keeps a newer crack. `--silent` and `--test DIR` modes. |
 | `tests.py` | Unit tests. Run `python tests.py`, it prints `REPO OK`. |
 | `tests_installer.py` | Installer and fix app tests in a temp sandbox. Run `python tests_installer.py`, it prints `INSTALLER OK`. |
+| `tests_build.py` | Build, release and patcher tests in a temp sandbox. Run `python tests_build.py`, it prints `BUILD TOOLS OK`. |
 
 Runtime files (created on demand):
 
-- `%LOCALAPPDATA%\Potassium\Crack\` - runtime files (`authsrv.py`, `potassium_core.py`, `potassium_autopatch.py`, `api_server.py`, `wss_auth.py`, `certs.py`, `static_key.json`, `ca.crt`, `server.crt`, `server.key`, `crack_ui.js`, `hashes.json`, `PotassiumAutoPatch.exe`).
+- `%LOCALAPPDATA%\Potassium\Crack\` - runtime files (`authsrv.py`, `potassium_core.py`, `potassium_autopatch.py`, `api_server.py`, `wss_auth.py`, `certs.py`, `static_key.json`, `ca.crt`, `server.crt`, `server.key`, `crack_ui.js`, `panel_bridge.py`, `panel.js`, `hashes.json`, `PotassiumAutoPatch.exe`).
 - `%LOCALAPPDATA%\Potassium\Crack\Backups\` - one copy of each original Potassium file, `hosts.orig` and `user.bin.orig`.
 - `%LOCALAPPDATA%\Potassium\Crack\setup.log`, `fix.log`, `autopatch.log`, `autopatch_state.json`, `crack_version.json`, `agent_memory.json` - logs and watcher files.
 - `%LOCALAPPDATA%\Potassium\Config\potassium-crack-watch.json` - watcher heartbeat.
 - `%LOCALAPPDATA%\Potassium\Config\potassium-crack-agent.json` - agent report.
 - `%LOCALAPPDATA%\Potassium\Config\potassium-crack-settings.json` - panel settings and requests.
+- `%LOCALAPPDATA%\Potassium\Config\potassium-crack-repair.json` - last Repair result.
+- `%LOCALAPPDATA%\Potassium\Config\potassium-diagnose.json` - last Diagnose report.
+- `%LOCALAPPDATA%\Potassium\Config\potassium-update-check.json` - last update check result.
+- `%LOCALAPPDATA%\Potassium\Config\potassium-live-hashes.json` - cached live `/hashes` list (30 min throttle, 3 s timeout).
+- `%LOCALAPPDATA%\Potassium\Config\potassium-webview2-policy.json` - previous WebView2 policy value for restore.
+- `%LOCALAPPDATA%\Potassium\Config\potassium-panel.pid`, `potassium-panel.log`, `potassium-panel-token` - panel bridge pid, log and API token.
 - `%LOCALAPPDATA%\Potassium\Config\potassium-authsrv.pid` - server PID and version.
 - `%LOCALAPPDATA%\Potassium\Config\potassium-authsrv.log` - launcher log.
 - `%APPDATA%\com.pot.potassium-tauri\user.bin` and `user.bin.bak` - fake local session (username `local`, 10-year JWT).
@@ -49,9 +60,10 @@ Runtime files (created on demand):
 
 1. Finds Potassium (`C:\Games\jsjsjsjs\Roblox\OpXOyuApWKTlFzrV`, `--dir` or `POTASSIUM_DIR`), checks the 4 files with `potassium_core.verify`, backs up the originals once to `Crack\Backups\` and copies the runtime files to `%LOCALAPPDATA%\Potassium\Crack`.
 2. Writes a fake `user.bin` (10-year local JWT, username `local`) to `%APPDATA%\com.pot.potassium-tauri\user.bin` plus `.bak`; a real one is saved first to `Crack\Backups\user.bin.orig`.
-3. Adds the `POTASSIUM-CRACK` hosts block with only `127.0.0.1 auth-3430394859384.potassium.pro`, trusts `ca.crt` in CurrentUser Root only, starts `authsrv.py` hidden on `127.0.0.1:443`, registers the `PotassiumAutoPatch` task and starts the watcher. Waits up to 15 s for `Config\potassium-crack-watch.json`.
-4. The GUI opens when run without `--silent` or `--test` and has two buttons: **Install** and **Repair**. Both use the same log box.
-5. `--silent` runs with no window and logs every OK/FAIL step to `Crack\setup.log` and stdout. `--repair` runs the Repair mode hidden (`--silent --repair` works too) and logs to the same `setup.log`. `--test DIR` runs the same steps inside a sandbox folder without touching the real hosts file, cert store or `user.bin`.
+3. Adds the `POTASSIUM-CRACK` hosts block with only `127.0.0.1 auth-3430394859384.potassium.pro`, trusts `ca.crt` in CurrentUser Root only, starts `authsrv.py` hidden on `127.0.0.1:443`, registers the `PotassiumAutoPatch` task (with `RunLevel HighestAvailable`) and starts the watcher. Waits up to 15 s for `Config\potassium-crack-watch.json`.
+4. Sets the HKLM WebView2 policy value `Potassium.exe` under `SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments` to `--remote-debugging-port=9333 --remote-allow-origins=*` (previous value saved in `Config\potassium-webview2-policy.json`; no `UserDataFolder` value) and starts `panel_bridge.py` hidden with `pythonw` and a random API token stored in `Config\potassium-panel-token`. Waits up to 6 s for `Config\potassium-panel.pid`.
+5. The GUI opens when run without `--silent` or `--test` and has two buttons: **Install** and **Repair**. Both use the same log box.
+6. `--silent` runs with no window and logs every OK/FAIL step to `Crack\setup.log` and stdout. `--repair` runs the Repair mode hidden (`--silent --repair` works too) and logs to the same `setup.log`. `--test DIR` runs the same steps inside a sandbox folder without touching the real hosts file, cert store, registry or `user.bin`.
 
 ## Arreglar
 
@@ -68,9 +80,13 @@ The **Repair** button in the installer runs the one-click fix. From a terminal o
 - **Single instance**: mutex `Local\PotassiumAutoPatch`.
 - **Args**: `--exe PATH` (Potassium.exe or its folder), `--dir PATH` (Potassium folder), `--once` (one check, one update check, one agent pass, heartbeat, exit), `--update` (force an update check).
 - **Heartbeat** every 5 seconds in `Config\potassium-crack-watch.json`:
-  `version`, `ts`, `pot_dir`, `patched`, `server`, `server_pid`, `server_version`, `port`, `hosts`, `ca`, `files`, `hashes`, `app_version`, `gui_name`, `latest`, `latest_ts`, `agent_status`, `agent_summary`.
+  `version`, `ts`, `pot_dir`, `patched`, `server`, `server_pid`, `server_version`, `port`, `hosts`, `ca`, `files`, `hashes`, `self_updated`, `app_version`, `gui_name`, `latest`, `latest_ts`, `agent_status`, `agent_summary`.
 - **Requests from the panel** read from `Config\potassium-crack-settings.json`:
-  `crack.agent_run_requested`, `crack.diagnose_requested`, `crack.update_requested`, `crack.update_check_requested`, `crack.restore_requested`, `crack.uninstall_requested`.
+  `crack.agent_run_requested`, `crack.diagnose_requested`, `crack.update_requested`, `crack.update_check_requested`, `crack.repair_requested`, `crack.start_watcher_requested`, `crack.restore_requested`, `crack.uninstall_requested`.
+- **Panel bridge**: starts `panel_bridge.py` hidden on start and checks every 30 s (`Config\potassium-panel.pid`). If the bridge is dead it starts it again with `pythonw` and the token from `Config\potassium-panel-token`.
+- **Repair request**: runs a full repair (files backup, hosts, CA, user.bin, server, task), clears the agent memory/cooldowns, runs one agent pass, writes `Config\potassium-crack-repair.json` (`state`: `running` then `done`, `steps`, `ok`) and `Config\potassium-diagnose.json`.
+- **Diagnose request**: writes `Config\potassium-diagnose.json` with the `verify()` snapshot, heartbeat age, agent summary, hosts block text, server pid/port and the last 20 `autopatch.log` lines.
+- **Update check request**: forces a manifest check and writes the result to `Config\potassium-update-check.json`.
 
 ## Auto-update
 
@@ -78,10 +94,21 @@ Every hour (or when the panel asks) the watcher downloads
 `https://github.com/ezurinho/potassium-crack/releases/latest/download/version.json`.
 
 - Compares `version` with the local `crack_version.json`.
-- Downloads `potassium_core.py`, `potassium_autopatch.py`, `authsrv.py` and `PotassiumAutoPatch.exe` only when the sha256 differs.
+- Downloads `potassium_core.py`, `potassium_autopatch.py`, `authsrv.py`, `PotassiumAutoPatch.exe`, `panel_bridge.py` and `panel.js` only when the sha256 differs.
 - Checks the sha256 of every download before replacing the file. A bad hash is skipped.
-- Saves the new version, restarts the local server when `authsrv.py` or the core changed, and restarts the watcher when its own files changed.
+- Saves the new version, restarts the local server when `authsrv.py` or the core changed, restarts the watcher when its own files changed and restarts the panel bridge when the panel files changed.
 - Turn it off with the **Auto-update** toggle (`crack.auto_update`).
+
+## Self-update hashes
+
+Potassium updates its own files from `files.potassium.pro`. The crack handles that without breaking:
+
+- `hashes.json` has per-file `accepted` hashes and a top-level `known` list. It ships with the live 2.7.6 hashes (`bin/Potassium.dll` `dedadd6f…`, `bin/Potassium.exe` `11a4484c…`) and the original install hashes.
+- The watcher fetches `https://files.potassium.pro/hashes` (then `https://api.potassium.pro/hashes`) with a 3 s timeout, caches the result in `Config\potassium-live-hashes.json` and throttles checks to once every 30 minutes. Offline never fails hard: the last cache is kept.
+- `verify()` accepts a file whose sha matches the shipped hash, an `accepted` hash, or the cached live `/hashes` value. It marks `self_updated` / `live_match` and keeps `checks["hashes"]` true. Unknown files still show `hash_bad`.
+- When the Crack Agent sees `app_updated` (a file matches live `/hashes`), the `refresh_hashes` fix promotes the new sha into `hashes.json` (keeping old and live shas in `accepted`, max 8) and updates the top-level `/hashes` keys. It never writes into the Potassium folder.
+- A missing file waits 30 seconds and is not restored while `self_updated` is non-empty, so the app's own update swap is never overwritten with an old backup.
+- `PotassiumPatcherCLI.exe --status` prints `ok (self-updated): …` and writes nothing.
 
 ## Auto-repair and Crack Agent
 
@@ -89,7 +116,8 @@ The watcher runs the Crack Agent every 5 seconds. The agent has 5 steps: **obser
 
 | Case | When it fires | Fixes tried |
 |---|---|---|
-| `files_missing` | A Potassium file is missing | `restore_backup` (copy from `Backups\`) |
+| `app_updated` | Potassium updated its own files and they match the live `/hashes` list | `refresh_hashes` (update `hashes.json`, never touch Potassium files) |
+| `files_missing` | A Potassium file is missing (30 s grace; waits while `self_updated` is non-empty) | `restore_backup` (copy from `Backups\`) |
 | `hosts_missing` | The `POTASSIUM-CRACK` block is missing | `add_hosts`, `rewrite_hosts` |
 | `hosts_stale` | A Potassium name points to another address | `rewrite_hosts`, `add_hosts` |
 | `ca_missing` | `ca.crt` is not trusted | `trust_ca` (machine + user), `trust_ca_user` (user only) |
@@ -102,7 +130,7 @@ Agent rules:
 - A success resets the streak and adds 45 seconds of cooldown. A failure adds 90 seconds.
 - `agent_memory.json` keeps `ok`, `fail` and `streak` per case and fix, plus the last 40 history lines.
 - `Config\potassium-crack-agent.json` is the report: `status` (`ok`, `fixed`, `warn`, `manual`), `summary`, `checks`, `state`, `cases`, `fixed`, `history`, `learned`, `memory`.
-- If Potassium files changed since `hashes.json` (for example a Potassium update), the agent only warns (`files_changed`) and does not overwrite them. Update `hashes.json` for the new version.
+- If Potassium files changed and do not match `hashes.json` or the live `/hashes` list, the agent only warns (`files_changed`) and does not overwrite them.
 - Turn auto-repair off with the **Auto-repair** toggle (`crack.auto_repair`). The agent still checks and reports, but only fixes when you click **Run agent now**.
 
 ## Crack panel
@@ -133,10 +161,20 @@ Agent rules:
 
 The panel talks to the watcher through `Config\potassium-crack-settings.json` and reads `Config\potassium-crack-watch.json` and `Config\potassium-crack-agent.json`.
 
+## In-app panel
+
+`panel_bridge.py` injects `panel.js` into the Potassium window through WebView2 CDP (`127.0.0.1:9333`, only while the HKLM policy is set) and serves a small local API on `127.0.0.1:18445`:
+
+- A floating **Potassium Crack** button at the bottom right opens the panel with status rows (Auto-patch, Server, Hosts, Certificate, Agent, Learned) and buttons: **Diagnose**, **Run agent now**, **Check for update**, **Repair**, **Start watcher**, **Uninstall**.
+- Every request needs `X-Panel-Token`; the random token lives in `Config\potassium-panel-token` and is injected into `panel.js` by the bridge. It is never written to the log or `/status`.
+- The bridge writes `Config\potassium-panel.pid` and `Config\potassium-panel.log`, and exits if another bridge is already running.
+- The watcher starts the bridge hidden (`pythonw`, `CREATE_NO_WINDOW`, `close_fds=True`) on start and every 30 seconds if it is down.
+- The panel and the old `crack_ui.js` both work; `crack_ui.js` is still included for older installs. Do not inject both in the same page.
+
 ## Restore original and Uninstall
 
-- **Restore original**: stops the local server, removes the `POTASSIUM-CRACK` hosts block (and flushes DNS), removes `ca.crt` from both Root stores, puts Potassium files back from `Backups\`, disables the `PotassiumAutoPatch` task and closes the watcher.
-- **Uninstall**: same as Restore original and also deletes the `PotassiumAutoPatch` task.
+- **Restore original**: stops the local server, removes the `POTASSIUM-CRACK` hosts block (and flushes DNS), removes `ca.crt` from both Root stores, puts Potassium files back from `Backups\`, disables the `PotassiumAutoPatch` task, stops the panel bridge and removes the HKLM WebView2 policy value (restoring the previous value when one was saved).
+- **Uninstall**: same as Restore original and also deletes the `PotassiumAutoPatch` task, clears every request key in `Config\potassium-crack-settings.json` and removes the panel pid/token files.
 
 After either one, Potassium starts normally and tries to reach the real servers again.
 
@@ -145,9 +183,11 @@ After either one, Potassium starts normally and tries to reach the real servers 
 ```bat
 python tests.py
 python tests_installer.py
+python tests_build.py
+python ..\panel\tests_panel.py --no-browser
 ```
 
-The tests use temp folders and fake stores. They never touch the real hosts file, the real certificate store or a running Potassium. `tests.py` ends with `REPO OK`; `tests_installer.py` runs the installer and the fix app in a sandbox and ends with `INSTALLER OK`.
+The tests use temp folders and fake stores. They never touch the real hosts file, the real certificate store, the real registry or a running Potassium. `tests.py` ends with `REPO OK`; `tests_installer.py` runs the installer and the fix app in a sandbox and ends with `INSTALLER OK`; `tests_build.py` checks the build script, release files and patcher and ends with `BUILD TOOLS OK`.
 
 ## FAQ
 
@@ -165,7 +205,7 @@ The tests use temp folders and fake stores. They never touch the real hosts file
 
 **A certificate warning appears in the browser.** The certificate is only for the Potassium names and only `auth-3430394859384.potassium.pro` is redirected to `127.0.0.1`. Do not use the local CA for anything else. Uninstall removes it from the Root store.
 
-**Potassium updated and the crack stopped working.** The protocol may have changed. The crack is built for Potassium 2.7.x (UI 1.8.1). Check for a new crack version in the panel, and update `hashes.json` when the Potassium binaries change.
+**Potassium updated and the crack stopped working.** Small file updates are handled: the crack accepts the live `/hashes` values, records them in `hashes.json` and never overwrites the Potassium files. If the protocol changed, the crack is built for Potassium 2.7.x (UI 1.8.1). Check for a new crack version in the panel.
 
 **Where is the agent memory?** `agent_memory.json` in `%LOCALAPPDATA%\Potassium\Crack\`. Delete it to make the agent forget what it learned.
 
@@ -175,5 +215,5 @@ The tests use temp folders and fake stores. They never touch the real hosts file
 
 - Built for **Potassium 2.7.x** (UI 1.8.1, resource `UJHTsWfaQaTkMszMqHbjxeufjJRbDyJL`, gui `OpXOyuApWKTlFzrV`).
 - If Potassium changes its auth protocol, update the message ids, static key and handshake in `..\wss\wss_auth.py`, the endpoints in `..\https\api_server.py`, then bump `CRACK_VERSION` in `potassium_core.py` and publish a new `version.json`.
-- If Potassium updates its binaries, run the Installer again (Install or Repair) or update `hashes.json` with the new SHA-256 values.
-- Only hosts + local CA + local server are changed on your PC. Restore original or Uninstall undoes all three.
+- If Potassium updates its binaries, the watcher accepts the live `/hashes` values and records them in `hashes.json` (`app_updated` → `refresh_hashes`). You can also run the Installer again (Install or Repair).
+- Only hosts + local CA + local server + the WebView2 debug policy for `Potassium.exe` are changed on your PC. Restore original or Uninstall undoes all of them.

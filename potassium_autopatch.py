@@ -25,11 +25,39 @@ AGENT_MEMORY_FILE = os.path.join(WORK, "agent_memory.json")
 CRACK_VERSION = core.CRACK_VERSION
 UPDATE_MANIFEST = os.environ.get("POTASSIUM_UPDATE_URL", core.UPDATE_MANIFEST)
 UPDATE_EVERY = 3600
-UPDATE_FILES = ("potassium_core.py", "potassium_autopatch.py", "authsrv.py", "PotassiumAutoPatch.exe")
+UPDATE_FILES = ("potassium_core.py", "potassium_autopatch.py", "authsrv.py", "PotassiumAutoPatch.exe",
+                "panel_bridge.py", "panel.js")
 POLL_SECONDS = 5
 AGENT_EVERY = 5
 AGENT_CHECKS = 6
 TASK_NAME = "PotassiumAutoPatch"
+LIVE_HASHES_EVERY = 1800
+PANEL_EVERY = 30
+WINREG = None
+
+
+def _config_file(name):
+    return os.path.join(core.CONFIG_DIR, name)
+
+
+def _panel_script():
+    return os.path.join(WORK, "panel_bridge.py")
+
+
+def _panel_pid_file():
+    return _config_file("potassium-panel.pid")
+
+
+def _diagnose_path():
+    return _config_file("potassium-diagnose.json")
+
+
+def _repair_path():
+    return _config_file("potassium-crack-repair.json")
+
+
+def _update_check_path():
+    return _config_file("potassium-update-check.json")
 
 
 def log(msg):
@@ -121,11 +149,16 @@ def self_update(state, check_only=False):
     try:
         manifest = json.loads(_download(UPDATE_MANIFEST, 20).decode("utf-8"))
     except Exception as e:
+        state["update_ok"] = False
+        state["update_error"] = str(e)[:160]
+        save_state(state)
         log("self-update: manifest unavailable (%s)" % e)
         return state
     latest = str(manifest.get("version", ""))
     state["latest"] = latest
     state["latest_ts"] = now
+    state["update_ok"] = True
+    state.pop("update_error", None)
     save_state(state)
     if check_only:
         return state
@@ -161,6 +194,8 @@ def self_update(state, check_only=False):
             state["restart_server"] = True
         if "potassium_autopatch.py" in changed or "PotassiumAutoPatch.exe" in changed:
             state["restart"] = True
+        if "panel_bridge.py" in changed or "panel.js" in changed:
+            state["restart_panel"] = True
         save_state(state)
     return state
 
@@ -189,6 +224,9 @@ def process_once(pot_dir, state, report=None):
         "gui_name": report.get("gui_name") or "",
         "missing": report.get("missing") or [],
         "hash_bad": report.get("hash_bad") or [],
+        "self_updated": report.get("self_updated") or [],
+        "live_match": [r for r, i in (report.get("files") or {}).items()
+                       if isinstance(i, dict) and i.get("live_match")],
         "ts": time.time(),
     })
     save_state(state)
@@ -212,6 +250,7 @@ def _write_heartbeat(pot_dir, state):
             "ca": bool(state.get("ca_ok")),
             "files": bool(state.get("files_ok")),
             "hashes": bool(state.get("hashes_ok")),
+            "self_updated": state.get("self_updated") or [],
             "app_version": state.get("app_version") or "",
             "gui_name": state.get("gui_name") or "",
             "latest": state.get("latest"),
@@ -317,22 +356,302 @@ def restore_original(pot_dir):
     return out
 
 
-def handle_requests(pot_dir):
-    """Process Restore original / Uninstall requests written by the Crack panel. True = exit."""
+def panel_running():
+    info = core.read_json(_panel_pid_file(), {})
+    pid = info.get("pid") if isinstance(info, dict) else None
+    if not pid or not core.pid_alive(pid):
+        return False
+    return "python" in (core.pid_name(pid) or "").lower()
+
+
+def _spawn_hidden(cmd, cwd=None):
+    return subprocess.Popen(cmd, cwd=cwd, env=_child_env(),
+                            creationflags=core.NO_WINDOW | core.NEW_PROCESS_GROUP, close_fds=True,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def ensure_panel_bridge(pot_dir=None):
+    """Start panel_bridge.py hidden (pythonw) when it is not running."""
+    if panel_running():
+        return {"ok": True, "started": False, "detail": "panel bridge already running"}
+    script = _panel_script()
+    if not os.path.isfile(script):
+        return {"ok": False, "started": False, "detail": "panel_bridge.py not found in %s" % WORK}
+    py = core.pythonw_exe()
+    if not py:
+        return {"ok": False, "started": False, "detail": "pythonw not found"}
+    token = core.panel_token()
+    cmd = [py, script, "--config-dir", core.CONFIG_DIR, "--pot-dir", pot_dir or core.POT_DIR, "--token", token]
+    try:
+        proc = _spawn_hidden(cmd, cwd=WORK)
+    except Exception as e:
+        log("panel bridge start failed: %s" % e)
+        return {"ok": False, "started": False, "detail": str(e)}
+    log("panel bridge started (pid %d)" % proc.pid)
+    return {"ok": True, "started": True, "pid": proc.pid, "detail": "panel bridge started (pid %d)" % proc.pid}
+
+
+def stop_panel_bridge():
+    res = core.stop_panel_bridge(_panel_pid_file())
+    log("panel bridge: " + (res.get("detail") or ""))
+    return res
+
+
+def remove_webview2_policy():
+    res = core.set_webview2_policy(False, backup_path=_config_file(core.WEBVIEW2_POLICY_BACKUP), reg=WINREG)
+    log("webview2 policy: " + (res.get("detail") or ""))
+    return res
+
+
+def _clear_settings(*keys):
+    core.update_settings(**{k: 0 for k in keys})
+
+
+REQUEST_KEYS = ("crack.uninstall_requested", "crack.restore_requested", "crack.diagnose_requested",
+                "crack.agent_run_requested", "crack.repair_requested", "crack.start_watcher_requested",
+                "crack.update_check_requested", "crack.update_requested")
+
+
+def full_repair(pot_dir):
+    """Full repair like Arreglar-Potassium: hosts, certificate, user.bin, server, task."""
+    steps = []
+
+    def add(name, ok, detail):
+        steps.append({"name": name, "ok": bool(ok), "detail": detail or ""})
+        log("repair %s: %s (%s)" % (name, "OK" if ok else "FAIL", detail or ""))
+
+    try:
+        core.backup_files(pot_dir=pot_dir)
+        add("files", True, "originals backed up in Backups")
+    except Exception as e:
+        add("files", False, str(e))
+    try:
+        r = core.hosts_block(True)
+        add("hosts", bool(r.get("ok")), r.get("detail"))
+    except Exception as e:
+        add("hosts", False, str(e))
+    try:
+        r = core.ca_trust(True)
+        add("ca", bool(r.get("ok")), r.get("detail"))
+    except Exception as e:
+        add("ca", False, str(e))
+    try:
+        r = core.write_user_bin()
+        add("user.bin", bool(r.get("ok")), r.get("detail"))
+    except Exception as e:
+        add("user.bin", False, str(e))
+    try:
+        st = core.server_status()
+        if st.get("running"):
+            add("server", True, "already running (pid %s)" % st.get("pid"))
+        else:
+            r = core.server_start(pot_dir=pot_dir)
+            add("server", bool(r.get("ok")), r.get("detail"))
+    except Exception as e:
+        add("server", False, str(e))
+    try:
+        t = core.setup_task_watcher(pot_dir=pot_dir, start=False)
+        add("task", bool(t.get("ok")), t.get("detail"))
+    except Exception as e:
+        add("task", False, str(e))
+    return {"ok": all(s["ok"] for s in steps), "steps": steps}
+
+
+def _write_repair(state, steps=None, ok=None):
+    data = {"ts": time.time(), "state": state, "steps": list(steps or []),
+            "ok": bool(ok) if ok is not None else False}
+    core.write_json_atomic(_repair_path(), data, indent=2)
+    return data
+
+
+def _write_update_check(state):
+    latest = str(state.get("latest") or "")
+    local = load_version()
+    data = {
+        "ts": time.time(),
+        "ok": bool(state.get("update_ok")),
+        "local": local,
+        "latest": latest,
+        "update_available": bool(latest and _ver_tuple(latest) > _ver_tuple(local)),
+        "error": state.get("update_error") or "",
+    }
+    core.write_json_atomic(_update_check_path(), data, indent=2)
+    return data
+
+
+def _hosts_block_text():
+    try:
+        with open(core.HOSTS_FILE, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except Exception:
+        return ""
+    out, inside = [], False
+    for line in lines:
+        s = line.strip()
+        if s.startswith("#") and core.HOSTS_MARK in s and "start" in s.lower():
+            inside = True
+        if inside:
+            out.append(line)
+        if inside and s.startswith("#") and core.HOSTS_MARK in s and "end" in s.lower():
+            break
+    if not out:
+        out = [l for l in lines if any(h in l for h in core.HOSTNAMES)]
+    return "\n".join(out)
+
+
+def _log_tail(n=20):
+    try:
+        with open(LOG, "r", encoding="utf-8", errors="replace") as f:
+            return [l.rstrip("\r\n") for l in f.readlines()[-n:]]
+    except Exception:
+        return []
+
+
+def _write_diagnose(pot_dir, report=None, ok=None, steps=None):
+    """Write Config\\potassium-diagnose.json for the in-app panel."""
+    now = time.time()
+    rep = report or core.verify(pot_dir=pot_dir)
+    checks = rep.get("checks") or {}
+    ub = core.user_bin_status()
+    hb = core.read_json(core.WATCH_FILE, {})
+    hb = hb if isinstance(hb, dict) else {}
+    hb_age = max(0.0, now - float(hb.get("ts") or 0)) if hb.get("ts") else None
+    agent = core.read_json(core.AGENT_FILE, {})
+    agent = agent if isinstance(agent, dict) else {}
+    srv = rep.get("server") or {}
+    if checks.get("hashes"):
+        if rep.get("self_updated"):
+            hdetail = "self-updated (matches live /hashes): " + ", ".join(rep["self_updated"])
+        else:
+            hdetail = "all hashes match hashes.json"
+    else:
+        hdetail = "changed: " + ", ".join(rep.get("hash_bad") or []) or "hashes.json missing"
+    items = [
+        {"id": "files", "title": "Potassium files", "ok": bool(checks.get("files")),
+         "detail": ("%d/%d files found" % (len(core.REQUIRED_FILES) - len(rep.get("missing") or []), len(core.REQUIRED_FILES)))
+         if checks.get("files") else ("missing: " + ", ".join(rep.get("missing") or [])), "critical": True},
+        {"id": "hashes", "title": "File hashes", "ok": bool(checks.get("hashes")),
+         "detail": hdetail, "critical": False},
+        {"id": "hosts", "title": "Hosts block", "ok": bool(checks.get("hosts")),
+         "detail": ("on (127.0.0.1 auth-3430394859384.potassium.pro)" if checks.get("hosts")
+                    else "block missing or wrong"), "critical": True},
+        {"id": "ca", "title": "Local certificate", "ok": bool(checks.get("ca")),
+         "detail": (rep.get("ca") or {}).get("detail") or ("trusted" if checks.get("ca") else "not trusted"), "critical": True},
+        {"id": "server", "title": "Local server", "ok": bool(checks.get("server")),
+         "detail": ("running (pid %s, port %s)" % (srv.get("pid"), srv.get("port") or core.SERVER_PORT))
+         if checks.get("server") else "not running", "critical": True},
+        {"id": "user_bin", "title": "Local session (user.bin)", "ok": bool(ub.get("ok")),
+         "detail": ub.get("detail") or ("local session ok" if ub.get("ok") else "not valid"), "critical": True},
+        {"id": "heartbeat", "title": "Watcher heartbeat", "ok": bool(hb_age is not None and hb_age < 45),
+         "detail": ("fresh (%ds ago)" % int(hb_age or 0)) if hb_age is not None else "missing", "critical": False},
+    ]
+    if steps:
+        items.extend({"id": s.get("name"), "title": "Repair: " + str(s.get("name")), "ok": bool(s.get("ok")),
+                      "detail": s.get("detail") or "", "critical": True} for s in steps)
+    critical_ok = all(i["ok"] for i in items if i.get("critical"))
+    data = {
+        "ts": now, "version": CRACK_VERSION, "ok": bool(critical_ok if ok is None else (ok and critical_ok)),
+        "checks": {"files": checks.get("files"), "hashes": checks.get("hashes"), "hosts": checks.get("hosts"),
+                   "ca": checks.get("ca"), "server": checks.get("server"), "user_bin": ub.get("ok")},
+        "items": items,
+        "problems": rep.get("problems") or [],
+        "steps": [s.get("detail") for s in steps or [] if not s.get("ok")],
+        "heartbeat": {"age": round(hb_age, 2) if hb_age is not None else None, "ts": hb.get("ts"),
+                      "alive": bool(hb_age is not None and hb_age < 45)},
+        "agent": {"status": agent.get("status"), "summary": agent.get("summary"), "ts": agent.get("ts")},
+        "hosts_block": _hosts_block_text(),
+        "server": {"pid": srv.get("pid"), "port": srv.get("port") or core.SERVER_PORT,
+                   "running": bool(srv.get("running"))},
+        "log_tail": _log_tail(20),
+    }
+    core.write_json_atomic(_diagnose_path(), data, indent=2)
+    return data
+
+
+def _agent_mem_clear():
+    _agent_mem_save({"seq": 0, "fixes": 0, "cases": {}, "history": []})
+
+
+def handle_requests(pot_dir, state=None):
+    """Process panel requests from Config\\potassium-crack-settings.json. True = exit."""
     st = core.load_settings()
+    own = state is None
+    if state is None:
+        state = load_state()
+    state["pot_dir"] = pot_dir
     if st.get("crack.uninstall_requested"):
         res = restore_original(pot_dir)
         _schtasks(["/Delete", "/TN", TASK_NAME, "/F"])
-        core.update_settings(**{"crack.uninstall_requested": 0, "crack.restore_requested": 0,
-                                "crack.diagnose_requested": 0, "crack.restored": True})
+        stop_panel_bridge()
+        remove_webview2_policy()
+        _clear_settings(*REQUEST_KEYS)
+        core.update_settings(**{"crack.restored": True})
         log("UNINSTALLED: " + "; ".join(res["steps"]))
+        if own:
+            save_state(state)
         return True
     if st.get("crack.restore_requested"):
         res = restore_original(pot_dir)
         _schtasks(["/Change", "/TN", TASK_NAME, "/DISABLE"])
-        core.update_settings(**{"crack.restore_requested": 0, "crack.restored": True})
+        stop_panel_bridge()
+        remove_webview2_policy()
+        _clear_settings("crack.restore_requested", "crack.repair_requested", "crack.start_watcher_requested",
+                        "crack.diagnose_requested", "crack.agent_run_requested", "crack.update_check_requested")
+        core.update_settings(**{"crack.restored": True})
         log("RESTORE done: " + "; ".join(res["steps"]))
+        if own:
+            save_state(state)
         return True
+    if st.get("crack.repair_requested"):
+        _clear_settings("crack.repair_requested")
+        log("repair requested from the Crack panel")
+        _write_repair("running")
+        res = full_repair(pot_dir)
+        _agent_mem_clear()
+        state["agent_check"] = 0
+        state.pop("missing_since", None)
+        try:
+            report = core.verify(pot_dir=pot_dir)
+        except Exception:
+            report = None
+        state = agent_tick(state, force=True, report=report)
+        _write_heartbeat(pot_dir, state)
+        _write_repair("done", res["steps"], res["ok"])
+        try:
+            fresh = core.verify(pot_dir=pot_dir)
+        except Exception:
+            fresh = report
+        _write_diagnose(pot_dir, report=fresh, ok=res["ok"], steps=res["steps"])
+        log("repair done: %s" % ("ok" if res["ok"] else "some steps failed"))
+    if st.get("crack.diagnose_requested"):
+        _clear_settings("crack.diagnose_requested")
+        log("diagnose requested from the Crack panel")
+        report = core.verify(pot_dir=pot_dir)
+        state["agent_check"] = 0
+        state = agent_tick(state, force=True, report=report)
+        _write_heartbeat(pot_dir, state)
+        try:
+            fresh = core.verify(pot_dir=pot_dir)
+        except Exception:
+            fresh = report
+        _write_diagnose(pot_dir, report=fresh)
+    if st.get("crack.agent_run_requested"):
+        _clear_settings("crack.agent_run_requested")
+        log("agent run requested from the Crack panel")
+        state["agent_check"] = 0
+        state = agent_tick(state, force=True)
+        _write_heartbeat(pot_dir, state)
+    if st.get("crack.update_check_requested"):
+        _clear_settings("crack.update_check_requested")
+        log("update check requested from the Crack panel")
+        state["update_check"] = 0
+        state = self_update(state, check_only=True)
+        _write_update_check(state)
+    if st.get("crack.start_watcher_requested"):
+        _clear_settings("crack.start_watcher_requested")
+        log("start watcher requested from the Crack panel (watcher is already running)")
+    if own:
+        save_state(state)
     return False
 
 
@@ -365,6 +684,14 @@ AGENT_STEPS = {
     "files_missing": [
         "Open Arreglar-Potassium.exe as administrator to restore the missing files from Backups.",
         "If Backups has no copy, reinstall Potassium 2.7.x or copy the files back from your Potassium zip.",
+    ],
+    "app_updated": [
+        "Potassium updated its own files.",
+        "The crack recorded the new hashes and did not change any Potassium file.",
+    ],
+    "files_changed": [
+        "The Potassium files changed and do not match the live /hashes list.",
+        "They were not overwritten. Reinstall Potassium 2.7.x or update the crack.",
     ],
     "server_version_mismatch": [
         "Click Run agent now to restart the local server with the current version.",
@@ -582,7 +909,16 @@ def _agent_fix_files_restore(obs):
     return {"ok": False, "detail": "files are still missing"}
 
 
+def _agent_fix_refresh_hashes(obs):
+    res = core.refresh_hashes(pot_dir=obs.get("pot_dir"))
+    if res.get("ok"):
+        return {"ok": True,
+                "detail": "hashes.json updated: " + (", ".join(sorted(res.get("changed") or {})) or "already current")}
+    return {"ok": False, "detail": "could not write hashes.json"}
+
+
 AGENT_FIXES = {
+    "app_updated": {"refresh_hashes": _agent_fix_refresh_hashes},
     "files_missing": {"restore_backup": _agent_fix_files_restore},
     "hosts_missing": {"add_hosts": _agent_fix_hosts_add, "rewrite_hosts": _agent_fix_hosts_rewrite},
     "hosts_stale": {"rewrite_hosts": _agent_fix_hosts_rewrite, "add_hosts": _agent_fix_hosts_add},
@@ -603,7 +939,8 @@ def agent_tick(state, force=False, report=None):
     auto_repair = core.load_settings().get("crack.auto_repair") is not False
     allow_fix = auto_repair or force
     obs = {"now": now, "pot_dir": pot_dir, "report": report, "hosts": report["hosts"], "ca": report["ca"],
-           "server": report["server"], "missing": report["missing"], "hash_bad": report["hash_bad"]}
+           "server": report["server"], "missing": report["missing"], "hash_bad": report["hash_bad"],
+           "self_updated": report.get("self_updated") or []}
     cases = []
     fixed = []
 
@@ -647,12 +984,27 @@ def agent_tick(state, force=False, report=None):
         return ok
 
     if obs["missing"]:
-        run_case("files_missing", "Potassium files", True, AGENT_FIXES["files_missing"],
-                 "files are missing: " + ", ".join(obs["missing"]))
-    elif obs["hash_bad"]:
-        add_case("files_changed", "Potassium files",
-                 "files changed since hashes.json: " + ", ".join(obs["hash_bad"]) + " (update hashes.json if Potassium updated)",
-                 "", "warn")
+        state.setdefault("missing_since", now)
+        if obs["self_updated"] or now - float(state.get("missing_since") or now) < 30:
+            add_case("files_missing", "Potassium files",
+                     "files missing (waiting for update): " + ", ".join(obs["missing"]), "", "warn")
+        else:
+            run_case("files_missing", "Potassium files", True, AGENT_FIXES["files_missing"],
+                     "files are missing: " + ", ".join(obs["missing"]))
+    else:
+        state.pop("missing_since", None)
+        if obs["hash_bad"] and not obs["self_updated"]:
+            core.live_hashes(max_age=300, timeout=3)
+            report = core.verify(pot_dir=pot_dir)
+            obs.update({"report": report, "hash_bad": report["hash_bad"],
+                        "self_updated": report.get("self_updated") or []})
+        if obs["self_updated"]:
+            run_case("app_updated", "Potassium files", True, AGENT_FIXES["app_updated"],
+                     "Potassium updated its own files: " + ", ".join(obs["self_updated"]))
+        elif obs["hash_bad"]:
+            add_case("files_changed", "Potassium files",
+                     "files changed and do not match live /hashes: " + ", ".join(obs["hash_bad"]) + " (not overwritten)",
+                     "", "warn")
 
     if obs["hosts"].get("stale"):
         run_case("hosts_stale", "Hosts file", True, AGENT_FIXES["hosts_stale"],
@@ -770,32 +1122,35 @@ def main():
         _write_heartbeat(pot_dir, state)
         return
     log("autopatch watcher started (pot_dir=%s)" % pot_dir)
+    ensure_panel_bridge(pot_dir)
     while True:
         try:
-            if handle_requests(pot_dir):
+            if handle_requests(pot_dir, state):
                 return
+            if time.time() - state.get("panel_check", 0) >= PANEL_EVERY:
+                state["panel_check"] = time.time()
+                ensure_panel_bridge(pot_dir)
             st = core.load_settings()
             requested = bool(st.get("crack.update_requested"))
             if requested:
                 core.update_settings(**{"crack.update_requested": 0})
                 state["update_check"] = 0
                 log("update requested from the Crack panel")
-            check_req = bool(st.get("crack.update_check_requested"))
-            if check_req:
-                core.update_settings(**{"crack.update_check_requested": 0})
-                state["update_check"] = 0
-                log("update check requested from the Crack panel")
-            agent_req = bool(st.get("crack.agent_run_requested")) or bool(st.get("crack.diagnose_requested"))
-            if agent_req:
-                core.update_settings(**{"crack.agent_run_requested": 0, "crack.diagnose_requested": 0})
-                state["agent_check"] = 0
+            if time.time() - state.get("live_hashes_check", 0) >= LIVE_HASHES_EVERY:
+                try:
+                    core.live_hashes(refresh=True, timeout=3)
+                except Exception:
+                    pass
+                state["live_hashes_check"] = time.time()
             report = core.verify(pot_dir=pot_dir)
             state = process_once(pot_dir, state, report=report)
             if requested or core.load_settings().get("crack.auto_update") is not False:
                 state = self_update(state)
-            elif check_req:
-                state = self_update(state, check_only=True)
-            state = agent_tick(state, force=agent_req, report=report)
+            state = agent_tick(state, force=False, report=report)
+            if state.pop("restart_panel", False):
+                save_state(state)
+                stop_panel_bridge()
+                ensure_panel_bridge(pot_dir)
             state = restart_server(state, pot_dir)
             _write_heartbeat(pot_dir, state)
             if state.pop("restart", False):

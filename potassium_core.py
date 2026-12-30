@@ -9,13 +9,14 @@ import base64
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
 import sys
 import time
 
-CRACK_VERSION = "0.1.0"
+CRACK_VERSION = "0.2.0"
 REPO_URL = "https://github.com/ezurinho/potassium-crack"
 UPDATE_MANIFEST = os.environ.get("POTASSIUM_UPDATE_URL", REPO_URL + "/releases/latest/download/version.json")
 
@@ -53,6 +54,13 @@ HOSTS_FILE = os.environ.get("POTASSIUM_HOSTS_FILE") or r"C:\Windows\System32\dri
 PID_FILE = os.path.join(CONFIG_DIR, "potassium-authsrv.pid")
 SERVER_SCRIPT = os.path.join(REPO_DIR, "authsrv.py")
 HASHES_FILE = os.path.join(REPO_DIR, "hashes.json")
+LIVE_HASHES_FILE = os.path.join(CONFIG_DIR, "potassium-live-hashes.json")
+LIVE_HASHES_URLS = tuple(u for u in (
+    os.environ.get("POTASSIUM_LIVE_HASHES_URL", ""),
+    "https://files.potassium.pro/hashes",
+    "https://api.potassium.pro/hashes",
+) if u)
+LIVE_HASHES_MAX_AGE = 1800
 CA_CERT = os.environ.get("POTASSIUM_CA_CERT") or ""
 
 SERVER_HOST = "127.0.0.1"
@@ -127,27 +135,137 @@ def write_json_atomic(path, data, indent=2):
         return False
 
 
+def _sha_list(val):
+    if isinstance(val, str) and len(val) == 64:
+        return [val.lower()]
+    if isinstance(val, dict) and isinstance(val.get("sha256"), str) and len(val["sha256"]) == 64:
+        return [val["sha256"].lower()]
+    if isinstance(val, (list, tuple)):
+        return [h for x in val for h in _sha_list(x)]
+    return []
+
+
 def load_expected_hashes(path=None):
     """Expected SHA-256 per install file from hashes.json. Returns {} when missing."""
     p = path or HASHES_FILE
     raw = read_json(p, {})
     if not isinstance(raw, dict):
         return {}
+    known = _sha_list(raw.get("known"))
     out = {}
     files = raw.get("files")
     if isinstance(files, dict):
         for rel, val in files.items():
             if isinstance(val, str) and len(val) == 64:
-                out[rel] = {"sha256": val.lower(), "size": None}
+                out[rel] = {"sha256": val.lower(), "size": None, "accepted": sorted(set(known))}
             elif isinstance(val, dict) and isinstance(val.get("sha256"), str):
-                out[rel] = {"sha256": val["sha256"].lower(), "size": val.get("size")}
+                out[rel] = {
+                    "sha256": val["sha256"].lower(),
+                    "size": val.get("size"),
+                    "accepted": sorted(set(_sha_list(val.get("accepted")) + known)),
+                }
     for rel in REQUIRED_FILES:
         if rel in out or not rel.startswith("bin/"):
             continue
         val = raw.get(rel.split("/")[-1])
         if isinstance(val, str) and len(val) == 64:
-            out[rel] = {"sha256": val.lower(), "size": None}
+            out[rel] = {"sha256": val.lower(), "size": None, "accepted": sorted(set(known))}
     return out
+
+
+def parse_live_hashes(text):
+    text, out = (text or "").strip(), {}
+    if text.startswith("{"):
+        try:
+            raw = json.loads(text)
+        except Exception:
+            raw = {}
+        for k, v in (raw.items() if isinstance(raw, dict) else []):
+            if isinstance(k, str) and isinstance(v, str) and len(v.strip()) == 64:
+                out[k] = v.strip().lower()
+            elif isinstance(k, str) and isinstance(v, dict) and isinstance(v.get("sha256"), str):
+                out[k] = v["sha256"].strip().lower()
+        return out
+    for line in text.splitlines():
+        k, sep, v = line.partition("=")
+        if sep and k.strip() and len(v.strip()) == 64:
+            out[k.strip()] = v.strip().lower()
+    return out
+
+
+def fetch_live_hashes(timeout=3, urls=None):
+    import urllib.request
+    for url in (urls or LIVE_HASHES_URLS):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "PotassiumAutoPatch"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = parse_live_hashes(r.read(65536).decode("utf-8", "replace"))
+            if data:
+                return data
+        except Exception:
+            continue
+    return {}
+
+
+def cached_live_hashes():
+    j = read_json(LIVE_HASHES_FILE, {})
+    h = j.get("hashes") if isinstance(j, dict) and isinstance(j.get("hashes"), dict) else {}
+    return {k: v.lower() for k, v in h.items() if isinstance(v, str) and len(v) == 64}
+
+
+def live_hashes(max_age=LIVE_HASHES_MAX_AGE, timeout=3, refresh=False, urls=None):
+    j = read_json(LIVE_HASHES_FILE, {})
+    j, now, cached = j if isinstance(j, dict) else {}, time.time(), cached_live_hashes()
+    try:
+        ts, tried = float(j.get("ts") or 0), float(j.get("attempt_ts") or 0)
+    except Exception:
+        ts, tried = 0.0, 0.0
+    if not refresh and now - max(ts, tried) < max_age:
+        return cached
+    got = fetch_live_hashes(timeout=timeout, urls=urls)
+    write_json_atomic(LIVE_HASHES_FILE, {
+        "ts": now if got else ts, "attempt_ts": now, "ok": bool(got), "hashes": got or cached,
+    }, indent=2)
+    return got or cached
+
+
+def live_accept_map(live):
+    out = {rel: set() for rel in REQUIRED_FILES}
+    for k, v in (live or {}).items():
+        lk = k.lower()
+        if lk.endswith(".dll") and lk != "decompiler.dll":
+            out["bin/Potassium.dll"].add(v)
+        elif lk.endswith(".exe") and lk != "decompiler.exe":
+            out["bin/Potassium.exe"].add(v)
+        elif lk == "decompiler.exe":
+            out["bin/Decompiler.exe"].add(v)
+    return out
+
+
+def refresh_hashes(pot_dir=None, live=None):
+    """Promote the files on disk to hashes.json and keep old/live hashes in accepted."""
+    base, p, raw = pot_dir or POT_DIR, HASHES_FILE, read_json(HASHES_FILE, {})
+    raw = raw if isinstance(raw, dict) else {}
+    files = raw.get("files") if isinstance(raw.get("files"), dict) else {}
+    accept, changed, now = live_accept_map(live if live is not None else cached_live_hashes()), {}, time.time()
+    for rel in REQUIRED_FILES:
+        fp = rel_path(base, rel)
+        sha = sha256_file(fp) if os.path.isfile(fp) else None
+        if not sha:
+            continue
+        old = files.get(rel) if isinstance(files.get(rel), dict) else {}
+        old_sha = str(old.get("sha256") or "").lower()
+        acc = set(_sha_list(old.get("accepted"))) | set(accept.get(rel) or ()) | ({old_sha} if old_sha else set()) | {sha}
+        entry = {"sha256": sha, "size": os.path.getsize(fp),
+                 "accepted": ([sha] + sorted(h for h in acc if h != sha))[:8]}
+        if entry != old:
+            changed[rel] = {"from": old_sha, "to": sha}
+        files[rel] = entry
+        if rel.startswith("bin/") and raw.get(rel.split("/")[-1]) != sha:
+            raw[rel.split("/")[-1]] = sha
+            changed.setdefault(rel, {"from": old_sha, "to": sha})
+    raw["files"], raw["meta"] = files, dict(raw.get("meta") or {}, updated_ts=now)
+    return {"ok": bool(write_json_atomic(p, raw, indent=2)), "changed": changed, "hashes_file": p}
 
 
 def file_version(path):
@@ -856,17 +974,20 @@ def server_restart(pot_dir=None, port=None, api_port=None, wss_port=None, pid_fi
 # --------------------------------------------------------------------------- verify
 
 
-def verify(pot_dir=None, hosts_path=None, cert_path=None, check_server=True, pid_file=None):
+def verify(pot_dir=None, hosts_path=None, cert_path=None, check_server=True, pid_file=None, live=False):
     """Full local check. Returns a report dict with checks, files, hosts, ca, server and problems."""
     base = pot_dir or POT_DIR
     expected = load_expected_hashes()
+    live_ok = live_accept_map(live_hashes(max_age=0) if live else cached_live_hashes())
+    self_updated = []
     files = {}
     missing = []
     hash_bad = []
     for rel in REQUIRED_FILES:
         p = rel_path(base, rel)
         info = {"path": p, "exists": os.path.isfile(p), "size": None, "sha256": None,
-                "expected": None, "hash_ok": None, "version": None}
+                "expected": None, "hash_ok": None, "version": None,
+                "self_updated": False, "live_match": False}
         exp = expected.get(rel)
         if exp:
             info["expected"] = exp["sha256"]
@@ -879,9 +1000,14 @@ def verify(pot_dir=None, hosts_path=None, cert_path=None, check_server=True, pid
                 info["error"] = str(e)
             info["version"] = file_version(p)
             if exp and info["sha256"]:
-                info["hash_ok"] = info["sha256"] == exp["sha256"]
+                accepted = set(exp.get("accepted") or ()) | {exp["sha256"]}
+                info["live_match"] = info["sha256"] in live_ok.get(rel, set())
+                info["hash_ok"] = info["sha256"] in accepted or info["live_match"]
                 if not info["hash_ok"]:
                     hash_bad.append(rel)
+                elif info["sha256"] != exp["sha256"]:
+                    info["self_updated"] = True
+                    self_updated.append(rel)
         else:
             missing.append(rel)
             if exp:
@@ -925,6 +1051,8 @@ def verify(pot_dir=None, hosts_path=None, cert_path=None, check_server=True, pid
         "files": files,
         "missing": missing,
         "hash_bad": hash_bad,
+        "self_updated": self_updated,
+        "live_hashes": {"ok": bool(any(live_ok.values())), "count": len(live_ok), "file": LIVE_HASHES_FILE},
         "has_expected_hashes": has_expected,
         "hosts": hosts,
         "ca": ca,
@@ -1035,6 +1163,132 @@ def restore_user_bin(path=None, backup_dir=None):
         return {"ok": False, "restored": False, "path": p, "detail": "user.bin restore failed: %s" % e}
 
 
+# --------------------------------------------------------------------------- panel bridge helpers
+
+WEBVIEW2_POLICY_KEY = r"SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+WEBVIEW2_POLICY_APP = "Potassium.exe"
+WEBVIEW2_POLICY_ARGS = "--remote-debugging-port=9333 --remote-allow-origins=*"
+WEBVIEW2_POLICY_BACKUP = "potassium-webview2-policy.json"
+
+
+def panel_token(path=None):
+    """Random API token for panel_bridge, stored in Config\\potassium-panel-token."""
+    p = path or os.path.join(CONFIG_DIR, "potassium-panel-token")
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            tok = f.read().strip()
+        if len(tok) >= 16:
+            return tok
+    except Exception:
+        pass
+    tok = secrets.token_urlsafe(24)
+    try:
+        folder = os.path.dirname(p)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(tok)
+    except Exception:
+        pass
+    return tok
+
+
+def stop_panel_bridge(pid_file=None, timeout=30):
+    """Stop the hidden panel bridge from Config\\potassium-panel.pid and remove the pid file."""
+    p = pid_file or os.path.join(CONFIG_DIR, "potassium-panel.pid")
+    info = read_json(p, {})
+    pid = info.get("pid") if isinstance(info, dict) else None
+    stopped = False
+    if pid and pid_alive(pid):
+        name = pid_name(pid) or ""
+        if "python" in name.lower():
+            if os.name == "nt":
+                _run_hidden(["taskkill", "/PID", str(pid), "/T", "/F"], timeout=timeout)
+            else:
+                try:
+                    os.kill(int(pid), 15)
+                except Exception:
+                    pass
+            stopped = True
+    try:
+        os.remove(p)
+    except Exception:
+        pass
+    return {"ok": True, "stopped": stopped, "pid": pid if stopped else None,
+            "detail": "panel bridge stopped" if stopped else "panel bridge not running"}
+
+
+def set_webview2_policy(enable=True, backup_path=None, sandbox_file=None, reg=None):
+    """Set or remove the HKLM WebView2 CDP policy for Potassium.exe. Admin only.
+
+    sandbox_file: JSON file used instead of the registry (tests and --test mode).
+    backup_path: where the previous value is saved (Config\\potassium-webview2-policy.json).
+    """
+    if sandbox_file:
+        data = read_json(sandbox_file, {})
+        data = data if isinstance(data, dict) else {}
+        bak_path = backup_path or (sandbox_file + ".backup.json")
+        if enable:
+            prev = data.get(WEBVIEW2_POLICY_APP)
+            bak = read_json(bak_path, {})
+            bak = bak if isinstance(bak, dict) else {}
+            if "previous" not in bak:
+                bak["previous"] = prev
+                write_json_atomic(bak_path, bak, indent=2)
+            data[WEBVIEW2_POLICY_APP] = WEBVIEW2_POLICY_ARGS
+            write_json_atomic(sandbox_file, data, indent=2)
+            return {"ok": True, "detail": "WebView2 policy set (sandbox)"}
+        bak = read_json(bak_path, {})
+        prev = bak.get("previous") if isinstance(bak, dict) else None
+        if isinstance(prev, str) and prev:
+            data[WEBVIEW2_POLICY_APP] = prev
+            write_json_atomic(sandbox_file, data, indent=2)
+            return {"ok": True, "detail": "WebView2 policy restored (sandbox)"}
+        data.pop(WEBVIEW2_POLICY_APP, None)
+        write_json_atomic(sandbox_file, data, indent=2)
+        return {"ok": True, "detail": "WebView2 policy removed (sandbox)"}
+    if reg is None:
+        try:
+            import winreg as reg
+        except Exception as e:
+            return {"ok": False, "detail": "winreg not available: %s" % e}
+    if enable:
+        try:
+            with reg.CreateKeyEx(reg.HKEY_LOCAL_MACHINE, WEBVIEW2_POLICY_KEY, 0,
+                                 reg.KEY_QUERY_VALUE | reg.KEY_SET_VALUE | reg.KEY_WOW64_64KEY) as k:
+                try:
+                    prev, _t = reg.QueryValueEx(k, WEBVIEW2_POLICY_APP)
+                except FileNotFoundError:
+                    prev = None
+                if backup_path:
+                    bak = read_json(backup_path, {})
+                    bak = bak if isinstance(bak, dict) else {}
+                    if "previous" not in bak:
+                        bak["previous"] = prev
+                        write_json_atomic(backup_path, bak, indent=2)
+                reg.SetValueEx(k, WEBVIEW2_POLICY_APP, 0, reg.REG_SZ, WEBVIEW2_POLICY_ARGS)
+            return {"ok": True, "detail": "WebView2 policy set (CDP port 9333)"}
+        except Exception as e:
+            return {"ok": False, "detail": "webview2 policy failed: %s" % e}
+    try:
+        bak = read_json(backup_path, {}) if backup_path else {}
+        prev = bak.get("previous") if isinstance(bak, dict) else None
+        with reg.OpenKey(reg.HKEY_LOCAL_MACHINE, WEBVIEW2_POLICY_KEY, 0,
+                         reg.KEY_SET_VALUE | reg.KEY_WOW64_64KEY) as k:
+            if isinstance(prev, str) and prev:
+                reg.SetValueEx(k, WEBVIEW2_POLICY_APP, 0, reg.REG_SZ, prev)
+                return {"ok": True, "detail": "WebView2 policy restored to previous value"}
+            try:
+                reg.DeleteValue(k, WEBVIEW2_POLICY_APP)
+                return {"ok": True, "detail": "WebView2 policy removed"}
+            except FileNotFoundError:
+                return {"ok": True, "detail": "WebView2 policy was not set"}
+    except FileNotFoundError:
+        return {"ok": True, "detail": "WebView2 policy was not set"}
+    except Exception as e:
+        return {"ok": False, "detail": "webview2 policy remove failed: %s" % e}
+
+
 # --------------------------------------------------------------------------- task and watcher
 
 TASK_NAME = "PotassiumAutoPatch"
@@ -1083,6 +1337,7 @@ def task_xml(task_name, command, arguments, user):
         '    <Principal id="Author">\n'
         '      <UserId>%s</UserId>\n'
         '      <LogonType>InteractiveToken</LogonType>\n'
+        '      <RunLevel>HighestAvailable</RunLevel>\n'
         '    </Principal>\n'
         '  </Principals>\n'
         '  <Settings>\n'
@@ -1174,7 +1429,7 @@ def task_create(pot_dir=None):
     if rc != 0:
         rc2, out2 = _run_hidden(["schtasks", "/Create", "/TN", TASK_NAME,
                                  "/TR", '"%s" %s' % (command, args),
-                                 "/SC", "ONLOGON", "/RL", "LIMITED", "/F"])
+                                 "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"])
         if rc2 == 0:
             method = "logon task"
         else:

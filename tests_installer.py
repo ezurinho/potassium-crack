@@ -176,9 +176,10 @@ def test_fresh_install():
             res = setup.run_install(sandbox=sb.root, pot_dir=sb.pot, logf=lines.append)
         text = "\n".join(lines)
         check(res["ok"], "fresh install ok: " + text)
-        for name in ("find", "files", "backup", "runtime", "user.bin", "hosts", "ca", "server", "task", "watcher"):
+        for name in ("find", "files", "backup", "runtime", "webview2", "user.bin", "hosts", "ca", "server",
+                     "task", "watcher", "panel"):
             check(okline(name) in text, "step OK line: " + name)
-        check("Result: OK (10/10 steps)" in text, "result line: " + text.splitlines()[-1])
+        check("Result: OK (12/12 steps)" in text, "result line: " + text.splitlines()[-1])
         for name in setup.REQUIRED_RUNTIME:
             check(os.path.isfile(sb.crack(name)), "runtime copied: " + name)
         check(os.path.isfile(sb.crack("hashes.json")), "sandbox hashes.json")
@@ -246,7 +247,9 @@ def test_rerun_idempotent():
         check(okline("backup") + "already backed up" in text, "backup already done")
         check(okline("task") + "PotassiumAutoPatch task already registered" in text, "task already registered")
         check(okline("watcher") + "watcher already running" in text, "watcher already running")
-        check(okline("runtime") + "all 11 files already up to date" in text, "runtime up to date")
+        check(okline("webview2") + "WebView2 policy set (sandbox)" in text, "webview2 policy step")
+        check(okline("panel") + "panel bridge started (sandbox)" in text, "panel bridge step")
+        check(okline("runtime") + "all 13 files already up to date" in text, "runtime up to date")
         check(sb.read(sb.paths.userbin) == snap_user, "user.bin unchanged")
         check(sb.read(sb.hosts) == snap_hosts, "hosts unchanged")
         check(sb.read(os.path.join(sb.paths.backups, "user.bin.orig")) == snap_orig_user,
@@ -301,7 +304,7 @@ def test_fix_repairs_broken_sandbox():
         check(okline("watcher") + "heartbeat ok" in text, "watcher restarted")
         check(okline("files") + "4/4 Potassium files found" in text, "diag files OK")
         check(okline("hashes") + "4/4 hashes match hashes.json" in text, "diag hashes OK")
-        check(okline("runtime") + "11/11 crack files in Crack" in text, "diag runtime OK")
+        check(okline("runtime") + "13/13 crack files in Crack" in text, "diag runtime OK")
         check(okline("hosts") + "127.0.0.1 auth-3430394859384.potassium.pro" in text, "diag hosts OK")
         check(okline("ca") + "trusted in CurrentUser Root" in text, "diag ca OK")
         check(okline("server") + "running (pid" in text, "diag server OK")
@@ -380,7 +383,7 @@ def test_installer_repair_broken_sandbox():
         check(okline("watcher") + "heartbeat ok" in text, "repair watcher restarted")
         check(okline("files") + "4/4 Potassium files found" in text, "repair diag files OK")
         check(okline("hashes") + "4/4 hashes match hashes.json" in text, "repair diag hashes OK")
-        check(okline("runtime") + "11/11 crack files in Crack" in text, "repair diag runtime OK")
+        check(okline("runtime") + "13/13 crack files in Crack" in text, "repair diag runtime OK")
         check(okline("hosts") + "127.0.0.1 auth-3430394859384.potassium.pro" in text, "repair diag hosts OK")
         check(okline("ca") + "trusted in CurrentUser Root" in text, "repair diag ca OK")
         check(okline("server") + "running (pid" in text, "repair diag server OK")
@@ -534,9 +537,10 @@ def test_cli_silent_logs():
         logp = sb.paths.setup_log
         check(os.path.isfile(logp), "setup.log written")
         log = sb.read(logp).decode("utf-8")
-        for name in ("find", "files", "backup", "runtime", "user.bin", "hosts", "ca", "server", "task", "watcher"):
+        for name in ("find", "files", "backup", "runtime", "webview2", "user.bin", "hosts", "ca", "server",
+                     "task", "watcher", "panel"):
             check(okline(name) in log, "setup.log has OK line: " + name)
-        check("Result: OK (10/10 steps)" in log, "setup.log has result line")
+        check("Result: OK (12/12 steps)" in log, "setup.log has result line")
         r2 = _run_cli(installer, ["--test", sb.root])
         check(r2.returncode == 0 and "Result: OK" in r2.stdout, "installer --test headless: " + (r2.stderr or "")[:300])
         r3 = _run_cli(fixer, ["--silent", "--test", sb.root])
@@ -594,10 +598,72 @@ def test_fix_from_empty_sandbox():
         td.cleanup()
 
 
+def test_panel_policy_sandbox():
+    sb = Sandbox()
+    try:
+        plines = []
+        with NoSystemCalls():
+            res = setup.run_install(sandbox=sb.root, pot_dir=sb.pot, logf=plines.append)
+        check(res["ok"], "install ok")
+        pol_file = os.path.join(sb.root, "webview2-policy.json")
+        pol = json.loads(sb.read(pol_file).decode("utf-8"))
+        check(pol.get("Potassium.exe") == "--remote-debugging-port=9333 --remote-allow-origins=*",
+              "sandbox webview2 policy set")
+        check("UserDataFolder" not in json.dumps(pol), "no UserDataFolder policy")
+        bak = json.loads(sb.read(os.path.join(sb.paths.config, "potassium-webview2-policy.json")).decode("utf-8"))
+        check("previous" in bak and bak["previous"] is None, "policy previous saved")
+        tok_file = os.path.join(sb.paths.config, "potassium-panel-token")
+        check(os.path.isfile(tok_file), "panel token stored")
+        tok = sb.read(tok_file).decode("utf-8").strip()
+        check(len(tok) >= 16, "panel token length")
+        pb = json.loads(sb.read(os.path.join(sb.root, "panel-bridge.json")).decode("utf-8"))
+        check(pb.get("started") and pb.get("token") and "potassium-panel-token" in pb.get("token_file", ""),
+              "panel bridge sandbox start recorded")
+        check(pb.get("script", "").endswith("panel_bridge.py") and pb.get("config_dir") == sb.paths.config,
+              "panel bridge args recorded")
+        logtxt = "\n".join(plines)
+        check(tok not in logtxt, "token not in install log")
+        with NoSystemCalls():
+            r = setup.set_webview2_policy(sb.paths, False)
+        check(r["ok"], "policy remove ok")
+        pol2 = json.loads(sb.read(pol_file).decode("utf-8"))
+        check("Potassium.exe" not in pol2, "sandbox policy removed")
+        sb2 = Sandbox()
+        try:
+            sb2.write(os.path.join(sb2.root, "webview2-policy.json"),
+                      json.dumps({"Potassium.exe": "old-args"}))
+            with NoSystemCalls():
+                r2 = setup.run_install(sandbox=sb2.root, pot_dir=sb2.pot, logf=lambda m: None)
+            check(r2["ok"], "second install ok")
+            bak2 = json.loads(sb2.read(os.path.join(sb2.paths.config, "potassium-webview2-policy.json")).decode("utf-8"))
+            check(bak2.get("previous") == "old-args", "previous policy value saved")
+            pol3 = json.loads(sb2.read(os.path.join(sb2.root, "webview2-policy.json")).decode("utf-8"))
+            check(pol3.get("Potassium.exe") == "--remote-debugging-port=9333 --remote-allow-origins=*",
+                  "policy set over old value")
+            with NoSystemCalls():
+                r3 = setup.set_webview2_policy(sb2.paths, False)
+            check(r3["ok"], "policy restore ok")
+            pol4 = json.loads(sb2.read(os.path.join(sb2.root, "webview2-policy.json")).decode("utf-8"))
+            check(pol4.get("Potassium.exe") == "old-args", "previous policy value restored")
+        finally:
+            sb2.close()
+        os.remove(sb.crack("panel_bridge.py"))
+        with NoSystemCalls():
+            r4 = setup.start_panel_bridge(sb.paths)
+        check(not r4["ok"] and "not found" in r4["detail"], "missing panel bridge reported")
+        xml = setup._task_xml("PotassiumAutoPatch", "cmd", "args", "DOMAIN\\user")
+        check("<RunLevel>HighestAvailable</RunLevel>" in xml, "installer task xml elevated")
+        check("<RunLevel>HighestAvailable</RunLevel>" in core.task_xml("PotassiumAutoPatch", "cmd", "args", "DOMAIN\\user"),
+              "core task xml elevated")
+    finally:
+        sb.close()
+
+
 TESTS = [
     ("hosts_text_single", test_hosts_text_single),
     ("fresh_install", test_fresh_install),
     ("rerun_idempotent", test_rerun_idempotent),
+    ("panel_policy_sandbox", test_panel_policy_sandbox),
     ("fix_repairs_sandbox", test_fix_repairs_broken_sandbox),
     ("repair_broken_sandbox", test_installer_repair_broken_sandbox),
     ("repair_version_guard", test_installer_repair_version_guard),

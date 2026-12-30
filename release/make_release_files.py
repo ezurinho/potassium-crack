@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Write the release files for Potassium Crack from build_hashes.json.
 
-- version.json: version 0.1.0, files with sha256/size/url for GitHub releases.
-- notes_v0.1.0.md: short English release notes.
+- version.json: version 0.2.0, files with sha256/size/url for GitHub releases.
+- notes_v0.2.0.md: short English release notes.
 - dist\\: copy the exes and sources.
 
-Usage: python make_release_files.py [--hashes PATH] [--root DIR] [--version 0.1.0]
+Usage: python make_release_files.py [--hashes PATH] [--root DIR] [--version 0.2.0]
 """
 import argparse
 import hashlib
@@ -15,11 +15,12 @@ import shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 REPO_URL = "https://github.com/ezurinho/potassium-crack"
 DOWNLOAD_URL = REPO_URL + "/releases/latest/download/"
 EXES = ["PotassiumAutoPatch.exe", "Installer-Potassium.exe", "Arreglar-Potassium.exe", "PotassiumPatcherCLI.exe"]
-SOURCES = ["potassium_core.py", "potassium_autopatch.py", "authsrv.py", "crack_ui.js"]
+SOURCES = ["potassium_core.py", "potassium_autopatch.py", "authsrv.py", "crack_ui.js",
+           "panel_bridge.py", "panel.js"]
 VERSION_FILES = EXES + SOURCES
 
 
@@ -66,22 +67,26 @@ Local auth server for Potassium 2.7.x on Windows. No sign in, no VPN, no real ac
 - **Repair in the installer**: the Installer GUI has Install and Repair buttons, and `Installer-Potassium.exe --repair` runs the same repair hidden.
 - **Watcher + Crack Agent**: hidden PotassiumAutoPatch task with heartbeat, auto-update and auto-repair.
 - **Crack panel**: live status, Diagnose, Run agent now, Check for update, Logs, Start watcher, Arreglar (fallback), Restore original and Uninstall.
+- **In-app panel**: a new **Potassium Crack** button inside the Potassium window with Repair, Diagnose, Run agent now, Check for update, Start watcher and Uninstall. It talks to a hidden local helper on 127.0.0.1:18445 with a random token.
+- **Self-update hashes**: when Potassium updates its own files, the crack checks the live /hashes list, accepts the new hashes, records them in hashes.json and never overwrites or downgrades the Potassium files.
+- **Elevated watcher**: the PotassiumAutoPatch task runs with the highest available rights so the in-app panel and Repair work.
 
 ## Files
 
 | File | What it does |
 |---|---|
-| Installer-Potassium.exe | Fresh PC install and Repair button: copies the crack, backs up files, sets hosts, certificate, user.bin, server and watcher. |
+| Installer-Potassium.exe | Fresh PC install and Repair button: copies the crack, backs up files, sets hosts, certificate, user.bin, server, watcher and the in-app panel. |
 | PotassiumPatcherCLI.exe | Console patcher for an existing Potassium folder (--dir, --status, --uninstall). |
 | PotassiumAutoPatch.exe | Hidden watcher and Crack Agent. |
 | potassium_core.py, potassium_autopatch.py, authsrv.py | Sources. |
+| panel_bridge.py, panel.js | Hidden in-app panel helper and panel script. |
 
 Arreglar-Potassium.exe is still included as a fallback repair app.
 
 ## Notes
 
-- Built for Potassium 2.7.x (UI 1.8.1). If Potassium updates, update hashes.json.
-- Uninstall removes the hosts block, the certificate and the PotassiumAutoPatch task. Potassium files are not changed.
+- Built for Potassium 2.7.x (UI 1.8.1). If Potassium updates its own files, the crack accepts and records the live hashes.
+- Uninstall removes the hosts block, the certificate, the in-app panel helper, the WebView2 debug policy and the PotassiumAutoPatch task. Potassium files are not changed.
 """ % version
 
 

@@ -125,6 +125,27 @@ def test_hashes_verify():
         exp2 = core.load_expected_hashes(h2)
         check("bin/Potassium.dll" in exp2 and "bin/Potassium.exe" in exp2 and "Potassium.exe" not in exp2,
               "top-level fallback only maps bin files")
+        check(exp2["bin/Potassium.dll"]["accepted"] == [], "legacy string accepted empty")
+        h3 = os.path.join(td, "h3.json")
+        with open(h3, "w", encoding="utf-8") as f:
+            json.dump({"known": ["k" * 64], "files": {
+                "Potassium.exe": {"sha256": contents["Potassium.exe"], "size": 1, "accepted": ["x" * 64]},
+                "bin/Potassium.dll": "z" * 64}}, f)
+        exp3 = core.load_expected_hashes(h3)
+        check(exp3["Potassium.exe"]["accepted"] == sorted(["x" * 64, "k" * 64]), "accepted + known merged")
+        check(exp3["bin/Potassium.dll"]["accepted"] == ["k" * 64], "string entry gets known")
+        parsed = core.parse_live_hashes("UJHTx.dll=%s\nPotassium.dll=%s\njunk line\n" % ("a" * 64, "b" * 64))
+        check(parsed == {"UJHTx.dll": "a" * 64, "Potassium.dll": "b" * 64}, "parse key=sha text")
+        parsed_json = core.parse_live_hashes(json.dumps({"A.dll": "c" * 64, "B.exe": {"sha256": "D" * 64}, "bad": "xyz"}))
+        check(parsed_json == {"A.dll": "c" * 64, "B.exe": "d" * 64}, "parse json hashes")
+        check(core.parse_live_hashes("") == {} and core.parse_live_hashes("nope") == {}
+              and core.parse_live_hashes("{bad json") == {}, "parse junk safe")
+        amap = core.live_accept_map({"UJHTx.dll": "1" * 64, "Potassium.dll": "2" * 64, "UJHTx.exe": "3" * 64,
+                                     "Potassium.exe": "4" * 64, "Decompiler.exe": "5" * 64, "gui.zip": "6" * 64})
+        check(amap["bin/Potassium.dll"] == {"1" * 64, "2" * 64}, "live dll accept map")
+        check(amap["bin/Potassium.exe"] == {"3" * 64, "4" * 64}, "live exe accept map")
+        check(amap["bin/Decompiler.exe"] == {"5" * 64}, "live decompiler accept map")
+        check(amap["Potassium.exe"] == set(), "live map has no root exe")
         der = b"\x30\x82" + bytes(range(32))
         pem = "-----BEGIN CERTIFICATE-----\n" + base64.b64encode(der).decode() + "\n-----END CERTIFICATE-----\n"
         certp = os.path.join(td, "ca.crt")
@@ -134,9 +155,37 @@ def test_hashes_verify():
         hp = os.path.join(td, "hosts")
         with open(hp, "w", encoding="utf-8") as f:
             f.write("127.0.0.1 localhost\n" + core.hosts_apply_text("", True)[0])
+        live_path = os.path.join(td, "live-hashes.json")
         saved = (core.HASHES_FILE, core.POT_DIR, core.HOSTS_FILE, core.BACKUP_DIR,
-                 core.ca_trusted, core.server_status, core.file_version)
+                 core.ca_trusted, core.server_status, core.file_version,
+                 core.LIVE_HASHES_FILE, core.fetch_live_hashes)
+        live_payload = {"UJHTx.dll": "a" * 64}
+        fetch_calls = []
+
+        def fake_fetch(timeout=3, urls=None):
+            fetch_calls.append(timeout)
+            return dict(live_payload)
+
         try:
+            core.LIVE_HASHES_FILE = live_path
+            core.fetch_live_hashes = fake_fetch
+            check(core.live_hashes(refresh=True) == live_payload and len(fetch_calls) == 1, "live fetch refresh")
+            check(core.live_hashes() == live_payload and len(fetch_calls) == 1, "live cache hit skips fetch")
+            with open(live_path, encoding="utf-8") as f:
+                lj = json.load(f)
+            check(lj["ok"] is True and lj["attempt_ts"] > 0 and lj["hashes"] == live_payload, "live cache file shape")
+            live_payload.clear()
+            old_ts = lj["ts"]
+            got = core.live_hashes(refresh=True)
+            with open(live_path, encoding="utf-8") as f:
+                lj2 = json.load(f)
+            check(got == {"UJHTx.dll": "a" * 64}, "live failure keeps old hashes")
+            check(lj2["ok"] is False and lj2["ts"] == old_ts and lj2["attempt_ts"] >= lj["attempt_ts"],
+                  "live failure cached")
+            n_calls = len(fetch_calls)
+            check(core.live_hashes() == {"UJHTx.dll": "a" * 64} and len(fetch_calls) == n_calls,
+                  "failed attempt throttles fetch")
+            os.remove(live_path)
             core.HASHES_FILE = hpath
             core.POT_DIR = pot
             core.HOSTS_FILE = hp
@@ -151,6 +200,7 @@ def test_hashes_verify():
             check(rep["ok"] and rep["patched"], "verify all ok")
             check(rep["checks"] == {"files": True, "hashes": True, "hosts": True, "ca": True, "server": True}, "all checks true")
             check(rep["app_version"] == "1.8.1.0" and rep["gui_name"] == "PotassiumDir", "version info in report")
+            check(rep["self_updated"] == [] and rep["live_hashes"]["ok"] is False, "no self update on fresh files")
             check(core.is_patched(rep), "is_patched(report) true")
             check(core.is_patched({"checks": rep["checks"]}), "is_patched(state) true")
             check(not core.is_patched({"checks": dict(rep["checks"], server=False)}), "is_patched false when server down")
@@ -184,9 +234,72 @@ def test_hashes_verify():
                 after = f.read()
             check(before == after, "backup_files keeps the first copy")
             check(os.path.isfile(os.path.join(core.BACKUP_DIR, "manifest.json")), "backup manifest written")
+            with open(core.rel_path(pot, "Potassium.exe"), "wb") as f:
+                f.write(("fake Potassium.exe").encode())
+            new_dll = b"app updated dll"
+            new_dll_sha = core.sha256(new_dll)
+            with open(core.rel_path(pot, "bin/Potassium.dll"), "wb") as f:
+                f.write(new_dll)
+            with open(hpath, encoding="utf-8") as f:
+                hdata = json.load(f)
+            hdata["files"]["bin/Potassium.dll"]["accepted"] = [contents["bin/Potassium.dll"], new_dll_sha]
+            with open(hpath, "w", encoding="utf-8") as f:
+                json.dump(hdata, f)
+            rep6 = core.verify()
+            check(rep6["checks"]["hashes"] and rep6["self_updated"] == ["bin/Potassium.dll"] and rep6["patched"],
+                  "accepted hash is self-updated")
+            check(rep6["files"]["bin/Potassium.dll"]["self_updated"]
+                  and not rep6["files"]["bin/Potassium.dll"]["live_match"], "accepted hash flags")
+            check(rep6["hash_bad"] == [], "accepted hash not bad")
+            live_dll = b"live updated dll"
+            live_sha = core.sha256(live_dll)
+            with open(core.rel_path(pot, "bin/Potassium.dll"), "wb") as f:
+                f.write(live_dll)
+            hdata["files"]["bin/Potassium.dll"]["accepted"] = [contents["bin/Potassium.dll"]]
+            with open(hpath, "w", encoding="utf-8") as f:
+                json.dump(hdata, f)
+            with open(live_path, "w", encoding="utf-8") as f:
+                json.dump({"ts": time.time(), "attempt_ts": time.time(), "ok": True,
+                           "hashes": {"UJHTsWfaQaTkMszMqHbjxeufjJRbDyJL.dll": live_sha}}, f)
+            rep7 = core.verify()
+            check(rep7["checks"]["hashes"] and rep7["self_updated"] == ["bin/Potassium.dll"] and rep7["patched"],
+                  "live hash accepted")
+            check(rep7["files"]["bin/Potassium.dll"]["live_match"], "live match flag")
+            check(rep7["live_hashes"]["ok"] and rep7["live_hashes"]["file"] == live_path, "live hashes report")
+            with open(core.rel_path(pot, "bin/Potassium.dll"), "wb") as f:
+                f.write(b"random unknown bytes")
+            rep8 = core.verify()
+            check(not rep8["checks"]["hashes"] and rep8["hash_bad"] == ["bin/Potassium.dll"],
+                  "unknown bytes still hash_bad")
+            with open(core.rel_path(pot, "bin/Potassium.dll"), "wb") as f:
+                f.write(live_dll)
+            with open(hpath, encoding="utf-8") as f:
+                hdata = json.load(f)
+            hdata["files"]["bin/Potassium.dll"]["accepted"] = ["%064x" % i for i in range(1, 5)]
+            with open(hpath, "w", encoding="utf-8") as f:
+                json.dump(hdata, f)
+            rr = core.refresh_hashes(pot_dir=pot)
+            check(rr["ok"] and "bin/Potassium.dll" in rr["changed"], "refresh_hashes changed dll")
+            with open(hpath, encoding="utf-8") as f:
+                hdata2 = json.load(f)
+            entry = hdata2["files"]["bin/Potassium.dll"]
+            check(entry["sha256"] == live_sha and entry["size"] == len(live_dll), "refresh promotes sha and size")
+            check(entry["accepted"][0] == live_sha and len(entry["accepted"]) <= 8,
+                  "refresh accepted newest first max 8")
+            check(contents["bin/Potassium.dll"] in entry["accepted"], "refresh keeps old hash")
+            check("%064x" % 1 in entry["accepted"], "refresh keeps previous accepted hashes")
+            check(hdata2["Potassium.dll"] == live_sha and hdata2["meta"]["updated_ts"] > 0,
+                  "refresh top-level and meta")
+            with open(core.rel_path(pot, "bin/Potassium.dll"), "rb") as f:
+                check(f.read() == live_dll, "refresh never changes pot files")
+            rr2 = core.refresh_hashes(pot_dir=pot)
+            check(rr2["ok"] and rr2["changed"] == {}, "refresh_hashes idempotent")
+            rep9 = core.verify()
+            check(rep9["checks"]["hashes"] and rep9["self_updated"] == [], "primary hash after refresh is plain match")
         finally:
             (core.HASHES_FILE, core.POT_DIR, core.HOSTS_FILE, core.BACKUP_DIR,
-             core.ca_trusted, core.server_status, core.file_version) = saved
+             core.ca_trusted, core.server_status, core.file_version,
+             core.LIVE_HASHES_FILE, core.fetch_live_hashes) = saved
 
 
 def test_agent_memory():
@@ -287,7 +400,8 @@ class FakeEnv:
     def _patch(self):
         attrs_core = ["POT_DIR", "HASHES_FILE", "HOSTS_FILE", "BACKUP_DIR", "CONFIG_DIR", "WATCH_FILE", "AGENT_FILE",
                       "CRACK_SETTINGS_FILE", "SETTINGS_FILE", "PID_FILE", "CA_CERT", "ca_cert_path", "ca_trusted",
-                      "ca_trust", "server_status", "server_start", "server_stop", "file_version", "flush_dns"]
+                      "ca_trust", "server_status", "server_start", "server_stop", "file_version", "flush_dns",
+                      "LIVE_HASHES_FILE", "fetch_live_hashes", "USER_BIN", "APP_DATA_DIR"]
         for a in attrs_core:
             self.saved[("core", a)] = getattr(core, a)
         for a in ["WORK", "LOG", "STATE", "VERSION_FILE", "AGENT_MEMORY_FILE"]:
@@ -302,6 +416,10 @@ class FakeEnv:
         core.CRACK_SETTINGS_FILE = os.path.join(self.cfg, "potassium-crack-settings.json")
         core.SETTINGS_FILE = os.path.join(self.cfg, "settings.json")
         core.PID_FILE = os.path.join(self.cfg, "potassium-authsrv.pid")
+        core.LIVE_HASHES_FILE = os.path.join(self.cfg, "potassium-live-hashes.json")
+        core.fetch_live_hashes = lambda timeout=3, urls=None: {}
+        core.USER_BIN = os.path.join(self.root, "user.bin")
+        core.APP_DATA_DIR = self.root
         core.CA_CERT = self.cert
         core.ca_cert_path = lambda: self.cert
         core.file_version = lambda path: "1.8.1.0" if path.endswith("Potassium.exe") and os.path.basename(os.path.dirname(path)) != "bin" else None
@@ -375,19 +493,32 @@ def test_autopatch_agent():
         check(not state["patched"], "state not patched before agent")
         check(os.path.isfile(os.path.join(env.backups, "Potassium.exe")), "backup created once")
         state = ap.agent_tick(state, force=True, report=report)
+        check(not os.path.isfile(core.rel_path(env.pot, "bin/Decompiler.exe")),
+              "missing file waits during grace period")
+        with open(core.AGENT_FILE, encoding="utf-8") as f:
+            rep = json.load(f)
+        check(rep["status"] == "fixed" and len(rep["fixed"]) == 3,
+              "agent fixed other cases: " + json.dumps(rep["fixed"]))
+        check(any(c["id"] == "files_missing" and c["state"] == "warn" and "waiting for update" in c["detail"]
+                  for c in rep["cases"]), "files_missing warns during grace")
+        check("missing_since" in state, "missing_since tracked")
+        state["missing_since"] = time.time() - 60
+        state["agent_check"] = 0
+        report = core.verify(pot_dir=env.pot)
+        state = ap.agent_tick(state, force=True, report=report)
         check(state["agent_status"] == "fixed", "agent fixed status: %s %s" % (state.get("agent_status"), state.get("agent_summary")))
         check(state["patched"] and core.is_patched(state), "patched after agent")
         check(core.hosts_check(env.hosts)["ok"], "hosts block added by agent")
         check(env.flushes >= 1, "DNS flush requested after hosts change")
         check(env.ca_state["ok"], "ca trusted by agent")
         check(env.srv["running"] and env.srv["version"] == core.CRACK_VERSION, "server started by agent")
-        check(os.path.isfile(core.rel_path(env.pot, "bin/Decompiler.exe")), "missing file restored from backup")
+        check(os.path.isfile(core.rel_path(env.pot, "bin/Decompiler.exe")), "missing file restored after grace")
         with open(core.AGENT_FILE, encoding="utf-8") as f:
             rep = json.load(f)
-        check(rep["status"] == "fixed" and rep["state"]["server"] and len(rep["fixed"]) == 4,
-              "agent report fixed with 4 fixes: " + json.dumps(rep["fixed"]))
+        check(rep["status"] == "fixed" and rep["state"]["server"] and len(rep["fixed"]) == 1,
+              "agent report fixed missing file: " + json.dumps(rep["fixed"]))
         fixed_ids = sorted(x["id"] for x in rep["fixed"])
-        check(fixed_ids == ["ca_missing", "files_missing", "hosts_missing", "server_down"], "fixed case ids: " + str(fixed_ids))
+        check(fixed_ids == ["files_missing"], "fixed case ids: " + str(fixed_ids))
         check(rep["checks"] == ap.AGENT_CHECKS and rep["case_no"] >= 1, "report checks/case_no")
         check(rep["learned"]["hosts_missing"]["best"] == "add_hosts", "learned hosts fix")
         with open(ap.AGENT_MEMORY_FILE, encoding="utf-8") as f:
@@ -398,13 +529,13 @@ def test_autopatch_agent():
         with open(core.WATCH_FILE, encoding="utf-8") as f:
             w = json.load(f)
         check(w["version"] == core.CRACK_VERSION and w["patched"] and w["server"] and w["hosts"] and w["ca"]
-              and w["port"] == 443, "heartbeat fields")
+              and w["port"] == 443 and "self_updated" in w, "heartbeat fields")
         check(abs(w["ts"] - time.time()) < 5 and w["gui_name"] == "PotassiumDir" and w["app_version"] == "1.8.1.0",
               "heartbeat ts/version info")
         state["agent_check"] = 0
         report = core.verify(pot_dir=env.pot)
         state = ap.agent_tick(state, force=False, report=report)
-        check(state["agent_status"] == "ok", "second tick ok")
+        check(state["agent_status"] == "ok" and "missing_since" not in state, "second tick ok")
         with open(core.AGENT_FILE, encoding="utf-8") as f:
             rep = json.load(f)
         check(rep["status"] == "ok" and rep["summary"] == "all good" and rep["cases"] == [], "agent report ok")
@@ -466,9 +597,12 @@ def test_autopatch_agent():
 def test_autopatch_requests():
     env = FakeEnv()
     saved = ap._schtasks
+    saved_policy = ap.remove_webview2_policy
     calls = []
     try:
         ap._schtasks = lambda args: calls.append(list(args))
+        ap.remove_webview2_policy = lambda: (calls.append(["remove_webview2_policy"])
+                                             or {"ok": True, "detail": "fake"})
         env.srv.update({"running": True, "version": core.CRACK_VERSION, "pid": 77})
         env.ca_state = {"ok": True, "machine": True, "user": True}
         core.hosts_block(True, path=env.hosts, backup_dir=env.backups, flush=False)
@@ -488,7 +622,397 @@ def test_autopatch_requests():
         check(ap.handle_requests(env.pot) is False, "no request -> keep running")
     finally:
         ap._schtasks = saved
+        ap.remove_webview2_policy = saved_policy
         env.close()
+
+
+def test_app_updated_agent():
+    env = FakeEnv()
+    try:
+        core.hosts_block(True, path=env.hosts, backup_dir=env.backups, flush=False)
+        env.ca_state = {"ok": True, "machine": True, "user": True}
+        env.srv.update({"running": True, "version": core.CRACK_VERSION, "pid": 77})
+        core.write_user_bin()
+        state = {"pot_dir": env.pot}
+        new_dll = b"live 2.7.6 dll bytes"
+        new_sha = core.sha256(new_dll)
+        with open(core.rel_path(env.pot, "bin/Potassium.dll"), "wb") as f:
+            f.write(new_dll)
+        with open(core.LIVE_HASHES_FILE, "w", encoding="utf-8") as f:
+            json.dump({"ts": time.time(), "attempt_ts": time.time(), "ok": True,
+                       "hashes": {"UJHTsWfaQaTkMszMqHbjxeufjJRbDyJL.dll": new_sha}}, f)
+        report = core.verify(pot_dir=env.pot)
+        check(report["checks"]["hashes"] and report["self_updated"] == ["bin/Potassium.dll"],
+              "verify marks app update")
+        check(report["files"]["bin/Potassium.dll"]["live_match"], "live match marked")
+        state = ap.process_once(env.pot, state, report=report)
+        check(state["self_updated"] == ["bin/Potassium.dll"] and state["live_match"] == ["bin/Potassium.dll"],
+              "process_once stores self_updated")
+        ap._write_heartbeat(env.pot, state)
+        with open(core.WATCH_FILE, encoding="utf-8") as f:
+            check(json.load(f).get("self_updated") == ["bin/Potassium.dll"], "heartbeat has self_updated")
+        state = ap.agent_tick(state, force=True, report=report)
+        with open(core.AGENT_FILE, encoding="utf-8") as f:
+            rep = json.load(f)
+        check(rep["status"] == "fixed" and rep["fixed"][0]["id"] == "app_updated"
+              and rep["fixed"][0]["fix"] == "refresh_hashes",
+              "app_updated fixed by refresh_hashes: " + json.dumps(rep["fixed"]))
+        with open(core.rel_path(env.pot, "bin/Potassium.dll"), "rb") as f:
+            check(f.read() == new_dll, "updated dll bytes unchanged")
+        with open(env.hashes, encoding="utf-8") as f:
+            hj = json.load(f)
+        check(hj["files"]["bin/Potassium.dll"]["sha256"] == new_sha, "hashes.json promoted new dll")
+        check(hj["files"]["bin/Potassium.dll"]["accepted"][0] == new_sha
+              and env.contents["bin/Potassium.dll"] in hj["files"]["bin/Potassium.dll"]["accepted"],
+              "hashes.json keeps old and new")
+        check(hj["Potassium.dll"] == new_sha, "top-level dll hash updated")
+        check(state["patched"] and state["hashes_ok"], "state patched after refresh")
+        state["agent_check"] = 0
+        report2 = core.verify(pot_dir=env.pot)
+        check(report2["self_updated"] == [], "plain match after refresh")
+        state = ap.agent_tick(state, force=False, report=report2)
+        with open(core.AGENT_FILE, encoding="utf-8") as f:
+            rep = json.load(f)
+        check(rep["status"] == "ok" and rep["summary"] == "all good", "next tick ok")
+        new_exe = b"live 2.7.6 exe bytes"
+        exe_sha = core.sha256(new_exe)
+        with open(core.rel_path(env.pot, "bin/Potassium.exe"), "wb") as f:
+            f.write(new_exe)
+        with open(core.LIVE_HASHES_FILE, "w", encoding="utf-8") as f:
+            json.dump({"ts": time.time(), "attempt_ts": time.time(), "ok": True,
+                       "hashes": {"UJHTsWfaQaTkMszMqHbjxeufjJRbDyJL.exe": exe_sha}}, f)
+        os.remove(core.rel_path(env.pot, "bin/Decompiler.exe"))
+        state["agent_check"] = 0
+        state["missing_since"] = time.time() - 60
+        report3 = core.verify(pot_dir=env.pot)
+        check(report3["self_updated"] == ["bin/Potassium.exe"] and report3["missing"] == ["bin/Decompiler.exe"],
+              "update + missing detected")
+        state = ap.agent_tick(state, force=True, report=report3)
+        with open(core.AGENT_FILE, encoding="utf-8") as f:
+            rep = json.load(f)
+        check(rep["status"] == "warn" and any(c["id"] == "files_missing" and "waiting for update" in c["detail"]
+                                              for c in rep["cases"]), "missing waits while self_updated")
+        check(not os.path.isfile(core.rel_path(env.pot, "bin/Decompiler.exe")),
+              "backup not restored while self_updated")
+        with open(env.hashes, encoding="utf-8") as f:
+            check(json.load(f)["files"]["bin/Potassium.exe"]["sha256"] != exe_sha,
+                  "hashes.json not refreshed while a file is missing")
+    finally:
+        env.close()
+
+
+class _FakeRegKey:
+    def __init__(self, reg, path):
+        self.reg = reg
+        self.path = path
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class FakeWinreg:
+    HKEY_LOCAL_MACHINE = "HKLM"
+    KEY_QUERY_VALUE = 1
+    KEY_SET_VALUE = 2
+    KEY_WOW64_64KEY = 0x100
+    REG_SZ = 1
+
+    def __init__(self, values=None, keys=None):
+        self.values = dict(values or {})
+        self.keys = set(keys or [])
+        self.calls = []
+
+    def CreateKeyEx(self, root, path, reserved=0, access=0):
+        self.calls.append(("create", path))
+        self.keys.add(path)
+        return _FakeRegKey(self, path)
+
+    def OpenKey(self, root, path, reserved=0, access=0):
+        self.calls.append(("open", path))
+        if path not in self.keys:
+            raise FileNotFoundError(path)
+        return _FakeRegKey(self, path)
+
+    def QueryValueEx(self, key, name):
+        self.calls.append(("query", key.path, name))
+        if (key.path, name) not in self.values:
+            raise FileNotFoundError(name)
+        return self.values[(key.path, name)], self.REG_SZ
+
+    def SetValueEx(self, key, name, reserved, typ, value):
+        self.calls.append(("set", key.path, name, value))
+        self.keys.add(key.path)
+        self.values[(key.path, name)] = value
+
+    def DeleteValue(self, key, name):
+        self.calls.append(("delete", key.path, name))
+        if (key.path, name) not in self.values:
+            raise FileNotFoundError(name)
+        del self.values[(key.path, name)]
+
+
+def test_panel_bridge_ensure():
+    env = FakeEnv()
+    saved = (ap._spawn_hidden, core.pythonw_exe, core.pid_alive, core.pid_name)
+    spawned = []
+
+    class FakeProc:
+        pid = 12345
+
+    try:
+        script = os.path.join(env.work, "panel_bridge.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write("# fake bridge\n")
+
+        def fake_spawn(cmd, cwd=None):
+            spawned.append((list(cmd), cwd))
+            return FakeProc()
+
+        ap._spawn_hidden = fake_spawn
+        core.pythonw_exe = lambda: "pythonw.exe"
+        alive = {"pid": None}
+        core.pid_alive = lambda pid: alive["pid"] == int(pid)
+        core.pid_name = lambda pid: "pythonw.exe" if alive["pid"] == int(pid) else ""
+        res = ap.ensure_panel_bridge(env.pot)
+        check(res["ok"] and res["started"] and res["pid"] == 12345, "bridge spawned: " + str(res))
+        check(len(spawned) == 1, "one spawn")
+        cmd, cwd = spawned[0]
+        check(cmd[0] == "pythonw.exe" and cmd[1] == script, "bridge command uses pythonw + script")
+        check("--config-dir" in cmd and cmd[cmd.index("--config-dir") + 1] == env.cfg, "bridge config dir")
+        check("--pot-dir" in cmd and cmd[cmd.index("--pot-dir") + 1] == env.pot, "bridge pot dir")
+        check("--token" in cmd, "bridge token arg")
+        tok = cmd[cmd.index("--token") + 1]
+        with open(os.path.join(env.cfg, "potassium-panel-token"), encoding="utf-8") as f:
+            check(f.read().strip() == tok and len(tok) >= 16, "token stored in Config")
+        with open(ap.LOG, encoding="utf-8") as f:
+            logtxt = f.read()
+        check(tok not in logtxt and "panel bridge started (pid 12345)" in logtxt, "log has no token")
+        alive["pid"] = 12345
+        with open(os.path.join(env.cfg, "potassium-panel.pid"), "w", encoding="utf-8") as f:
+            json.dump({"pid": 12345}, f)
+        res2 = ap.ensure_panel_bridge(env.pot)
+        check(res2["ok"] and not res2["started"] and len(spawned) == 1, "running bridge not spawned again")
+        os.remove(script)
+        alive["pid"] = None
+        os.remove(os.path.join(env.cfg, "potassium-panel.pid"))
+        res3 = ap.ensure_panel_bridge(env.pot)
+        check(not res3["ok"] and not res3["started"] and "not found" in res3["detail"], "missing script reported")
+    finally:
+        ap._spawn_hidden, core.pythonw_exe, core.pid_alive, core.pid_name = saved
+        env.close()
+
+
+def test_panel_requests():
+    env = FakeEnv()
+    saved = (ap._schtasks, core.setup_task_watcher, ap.WINREG, ap.UPDATE_MANIFEST, ap._download, ap.full_repair)
+    calls = []
+    try:
+        ap._schtasks = lambda args: calls.append(["schtasks"] + list(args))
+        core.setup_task_watcher = lambda pot_dir=None, start=True: (
+            calls.append(["setup_task_watcher"]) or {"ok": True, "detail": "task fake"})
+        core.update_settings(**{"crack.repair_requested": 111})
+        with open(ap.AGENT_MEMORY_FILE, "w", encoding="utf-8") as f:
+            json.dump({"seq": 5, "fixes": 5, "cases": {
+                "hosts_missing": {"manual": True, "skip_until": time.time() + 9999,
+                                  "fixes": {"add_hosts": {"ok": 0, "fail": 2, "streak": 2}}}},
+                "history": [{"ts": 1, "id": "x", "fix": "f", "ok": False, "detail": "d"}]}, f)
+        orig_full = ap.full_repair
+        seen = {}
+
+        def wrapped_full(pot_dir):
+            with open(os.path.join(env.cfg, "potassium-crack-repair.json"), encoding="utf-8") as f:
+                seen["running"] = json.load(f)
+            return orig_full(pot_dir)
+
+        ap.full_repair = wrapped_full
+        state = {"pot_dir": env.pot, "agent_check": 0}
+        check(ap.handle_requests(env.pot, state) is False, "repair does not exit")
+        ap.full_repair = orig_full
+        check(seen.get("running", {}).get("state") == "running", "repair file running first")
+        with open(os.path.join(env.cfg, "potassium-crack-repair.json"), encoding="utf-8") as f:
+            rf = json.load(f)
+        check(rf["state"] == "done" and rf["ok"] is True, "repair file done ok: " + json.dumps(rf))
+        step_names = [s["name"] for s in rf["steps"]]
+        check(step_names == ["files", "hosts", "ca", "user.bin", "server", "task"],
+              "repair steps: " + str(step_names))
+        check(all(s["ok"] for s in rf["steps"]), "all repair steps ok")
+        check(core.load_settings().get("crack.repair_requested") == 0, "repair flag cleared")
+        check(core.hosts_check(env.hosts)["ok"] and env.ca_state["ok"] and env.srv["running"],
+              "repair fixed hosts/ca/server")
+        check(core.user_bin_status()["ok"], "repair wrote user.bin")
+        with open(ap.AGENT_MEMORY_FILE, encoding="utf-8") as f:
+            mem = json.load(f)
+        check(mem["cases"] == {} and mem["history"] == [], "repair cleared agent memory")
+        with open(core.AGENT_FILE, encoding="utf-8") as f:
+            ag = json.load(f)
+        check(ag["status"] == "ok" and ag["summary"] == "all good",
+              "agent tick ran after repair: " + str(ag.get("status")))
+        with open(os.path.join(env.cfg, "potassium-diagnose.json"), encoding="utf-8") as f:
+            dg = json.load(f)
+        check(dg["ok"] and any(i["id"] == "hosts" and i["ok"] for i in dg["items"]), "repair wrote diagnose")
+        with open(ap.LOG, "w", encoding="utf-8") as f:
+            for i in range(30):
+                f.write("line %d\n" % i)
+        core.update_settings(**{"crack.diagnose_requested": 222})
+        check(ap.handle_requests(env.pot, state) is False, "diagnose does not exit")
+        check(core.load_settings().get("crack.diagnose_requested") == 0, "diagnose flag cleared")
+        with open(os.path.join(env.cfg, "potassium-diagnose.json"), encoding="utf-8") as f:
+            dg = json.load(f)
+        check(dg["version"] == core.CRACK_VERSION and dg["checks"]["hosts"] and dg["checks"]["server"],
+              "diagnose snapshot")
+        check(dg["heartbeat"]["age"] is not None and dg["heartbeat"]["alive"], "diagnose heartbeat age")
+        check(dg["agent"]["summary"] == "all good" and dg["server"]["pid"] == 5150 and dg["server"]["port"] == 443,
+              "diagnose agent and server info")
+        check("POTASSIUM-CRACK" in dg["hosts_block"]
+              and "127.0.0.1 auth-3430394859384.potassium.pro" in dg["hosts_block"], "diagnose hosts block text")
+        check(len(dg["log_tail"]) == 20 and any(l == "line 29" for l in dg["log_tail"]),
+              "diagnose last 20 log lines")
+        core.update_settings(**{"crack.agent_run_requested": 333})
+        ts_before = os.path.getmtime(core.AGENT_FILE)
+        time.sleep(0.02)
+        check(ap.handle_requests(env.pot, state) is False, "agent_run does not exit")
+        check(core.load_settings().get("crack.agent_run_requested") == 0, "agent_run flag cleared")
+        check(os.path.getmtime(core.AGENT_FILE) >= ts_before, "agent report rewritten")
+        core.update_settings(**{"crack.start_watcher_requested": 444})
+        check(ap.handle_requests(env.pot, state) is False, "start_watcher does not exit")
+        check(core.load_settings().get("crack.start_watcher_requested") == 0, "start_watcher flag cleared")
+        with open(ap.LOG, encoding="utf-8") as f:
+            check("start watcher requested" in f.read(), "start watcher ack logged")
+        ap.UPDATE_MANIFEST = "https://example.invalid/manifest"
+        ap._download = lambda url, timeout=60: json.dumps({"version": "9.9.9", "files": {}}).encode()
+        core.update_settings(**{"crack.update_check_requested": 555})
+        check(ap.handle_requests(env.pot, state) is False, "update_check does not exit")
+        check(core.load_settings().get("crack.update_check_requested") == 0, "update_check flag cleared")
+        with open(os.path.join(env.cfg, "potassium-update-check.json"), encoding="utf-8") as f:
+            uc = json.load(f)
+        check(uc["ok"] and uc["latest"] == "9.9.9" and uc["update_available"],
+              "update check file online: " + json.dumps(uc))
+        check(state.get("latest") == "9.9.9" and state.get("latest_ts", 0) > 0, "update state latest set")
+        ap._download = lambda url, timeout=60: (_ for _ in ()).throw(OSError("offline"))
+        core.update_settings(**{"crack.update_check_requested": 556})
+        check(ap.handle_requests(env.pot, state) is False, "offline update_check does not exit")
+        with open(os.path.join(env.cfg, "potassium-update-check.json"), encoding="utf-8") as f:
+            uc2 = json.load(f)
+        check(not uc2["ok"] and "offline" in uc2["error"], "update check file offline: " + json.dumps(uc2))
+        reg = FakeWinreg(values={(core.WEBVIEW2_POLICY_KEY, core.WEBVIEW2_POLICY_APP): core.WEBVIEW2_POLICY_ARGS},
+                         keys=[core.WEBVIEW2_POLICY_KEY])
+        ap.WINREG = reg
+        core.update_settings(**{"crack.uninstall_requested": 999, "crack.diagnose_requested": 1,
+                                "crack.agent_run_requested": 2, "crack.update_check_requested": 3})
+        check(ap.handle_requests(env.pot, state) is True, "uninstall exits watcher")
+        check((core.WEBVIEW2_POLICY_KEY, core.WEBVIEW2_POLICY_APP) not in reg.values,
+              "uninstall removes webview2 policy")
+        check(any(c[0] == "delete" for c in reg.calls), "webview2 delete called")
+        st = core.load_settings()
+        check(all(not st.get(k) for k in ap.REQUEST_KEYS), "uninstall clears all request keys: " + str(st))
+        check(st.get("crack.restored") is True, "uninstall sets restored")
+        check(any(c[:3] == ["schtasks", "/Delete", "/TN"] for c in calls), "uninstall deletes task")
+        pid_file = os.path.join(env.cfg, "potassium-panel.pid")
+        with open(pid_file, "w", encoding="utf-8") as f:
+            json.dump({"pid": 4321}, f)
+        saved_pid = (core.pid_alive, core.pid_name, core._run_hidden)
+        hidden_calls = []
+        try:
+            core.pid_alive = lambda pid: int(pid) == 4321
+            core.pid_name = lambda pid: "pythonw.exe"
+            core._run_hidden = lambda cmd, timeout=60: (hidden_calls.append(list(cmd)) or (0, ""))
+            res = ap.stop_panel_bridge()
+            check(res["stopped"] and hidden_calls and hidden_calls[0][:2] == ["taskkill", "/PID"],
+                  "bridge stopped via taskkill")
+            check(not os.path.exists(pid_file), "panel pid file removed")
+        finally:
+            core.pid_alive, core.pid_name, core._run_hidden = saved_pid
+    finally:
+        ap._schtasks, core.setup_task_watcher, ap.WINREG, ap.UPDATE_MANIFEST, ap._download, ap.full_repair = saved
+        env.close()
+
+
+def test_patcher_status():
+    with tempfile.TemporaryDirectory(prefix="pot_test_pstatus_") as td:
+        pdir = os.path.join(HERE, "patcher")
+        if pdir not in sys.path:
+            sys.path.insert(0, pdir)
+        import importlib
+        pp = importlib.import_module("PotassiumPatcher")
+        pot = os.path.join(td, "PotassiumDir")
+        os.makedirs(os.path.join(pot, "bin"))
+        contents = {}
+        for rel in core.REQUIRED_FILES:
+            data = ("patched " + rel).encode()
+            with open(core.rel_path(pot, rel), "wb") as f:
+                f.write(data)
+            contents[rel] = core.sha256(data)
+        local = os.path.join(td, "Local", "Potassium")
+        crack = os.path.join(local, "Crack")
+        cfg = os.path.join(local, "Config")
+        os.makedirs(crack)
+        os.makedirs(cfg)
+        new_dll = b"self updated dll"
+        new_sha = core.sha256(new_dll)
+        with open(core.rel_path(pot, "bin/Potassium.dll"), "wb") as f:
+            f.write(new_dll)
+        with open(os.path.join(crack, "hashes.json"), "w", encoding="utf-8") as f:
+            json.dump({"files": {
+                rel: {"sha256": contents[rel], "size": 1,
+                      "accepted": ([contents[rel], new_sha] if rel == "bin/Potassium.dll" else [contents[rel]])}
+                for rel in core.REQUIRED_FILES}}, f)
+        hosts = os.path.join(td, "hosts")
+        with open(hosts, "w", encoding="utf-8") as f:
+            f.write("127.0.0.1 localhost\n" + core.hosts_apply_text("", True)[0])
+        appdata = os.path.join(td, "appdata")
+        os.makedirs(appdata)
+        user_bin = os.path.join(appdata, "user.bin")
+        with open(user_bin, "w", encoding="utf-8") as f:
+            json.dump({"jwt": core.fake_jwt("local"), "username": "local"}, f)
+        watch = os.path.join(cfg, "potassium-crack-watch.json")
+        with open(watch, "w", encoding="utf-8") as f:
+            json.dump({"version": core.CRACK_VERSION, "ts": time.time(), "patched": True}, f)
+        attrs = ("POT_LOCAL_DIR", "CONFIG_DIR", "WATCH_FILE", "AGENT_FILE", "CRACK_SETTINGS_FILE", "SETTINGS_FILE",
+                 "PID_FILE", "HOSTS_FILE", "BACKUP_DIR", "USER_BIN", "APP_DATA_DIR", "CA_CERT", "ca_cert_path",
+                 "ca_trusted", "server_status", "file_version", "LIVE_HASHES_FILE", "REPO_DIR", "SERVER_SCRIPT",
+                 "HASHES_FILE", "fetch_live_hashes")
+        saved = {a: getattr(core, a) for a in attrs}
+        try:
+            core.POT_LOCAL_DIR = local
+            core.CONFIG_DIR = cfg
+            core.WATCH_FILE = watch
+            core.AGENT_FILE = os.path.join(cfg, "potassium-crack-agent.json")
+            core.CRACK_SETTINGS_FILE = os.path.join(cfg, "potassium-crack-settings.json")
+            core.SETTINGS_FILE = os.path.join(local, "settings.json")
+            core.PID_FILE = os.path.join(cfg, "potassium-authsrv.pid")
+            core.HOSTS_FILE = hosts
+            core.BACKUP_DIR = os.path.join(td, "Backups")
+            core.USER_BIN = user_bin
+            core.APP_DATA_DIR = appdata
+            core.CA_CERT = ""
+            core.LIVE_HASHES_FILE = os.path.join(cfg, "potassium-live-hashes.json")
+            core.fetch_live_hashes = lambda timeout=3, urls=None: {}
+            core.ca_cert_path = lambda: os.path.join(crack, "ca.crt")
+            core.file_version = lambda p: None
+            core.ca_trusted = lambda cert_path=None: {"ok": True, "machine": True, "user": True,
+                                                      "thumbprint": "A" * 40, "cert": cert_path, "detail": "trusted"}
+            core.server_status = lambda **kw: {"running": True, "pid": 4242, "version": core.CRACK_VERSION,
+                                               "port": 443, "pid_alive": True, "listening": True,
+                                               "pid_file": kw.get("pid_file") or core.PID_FILE, "ts": time.time()}
+            patched, lines = pp.status_lines(pot)
+            text = "\n".join(lines)
+            check(patched and "OVERALL   : PATCHED" in text, "patcher status self-updated patched: " + text)
+            hline = [l for l in lines if l.strip().startswith("hashes")][0]
+            check(": ok" in hline and "ok (self-updated)" in hline and "bin/Potassium.dll" in hline,
+                  "patcher status self-updated line: " + hline)
+            with open(core.rel_path(pot, "bin/Decompiler.exe"), "wb") as f:
+                f.write(b"unknown change")
+            patched2, lines2 = pp.status_lines(pot)
+            text2 = "\n".join(lines2)
+            hline2 = [l for l in lines2 if l.strip().startswith("hashes")][0]
+            check(not patched2 and "NOT PATCHED" in text2 and ": fail" in hline2 and "changed:" in hline2,
+                  "patcher status unknown change fails: " + hline2)
+        finally:
+            for a, v in saved.items():
+                setattr(core, a, v)
 
 
 def test_restart_server():
@@ -660,20 +1184,33 @@ def test_ui_docs():
     for name in ap.UPDATE_FILES:
         check(name in v["files"], "version.json lists " + name)
         check("sha256" in v["files"][name] and "url" in v["files"][name], "version.json entry shape " + name)
-    with open(os.path.join(HERE, "notes_v0.1.0.md"), encoding="utf-8") as f:
+    with open(os.path.join(HERE, "notes_v0.2.0.md"), encoding="utf-8") as f:
         notes = f.read()
-    check("v0.1.0" in notes and "Potassium" in notes, "notes file")
+    check("v0.2.0" in notes and "Potassium" in notes and "In-app panel" in notes and "Self-update hashes" in notes,
+          "notes file")
     with open(os.path.join(HERE, "README.md"), encoding="utf-8") as f:
         rd = f.read()
     for marker in ["How it works", "Install (Installer)", "Arreglar", "Auto-update", "Auto-repair and Crack Agent",
                    "Crack panel", "Restore original and Uninstall", "FAQ", "Notes", "POTASSIUM-CRACK", "127.0.0.1",
-                   "certutil", "Potassium 2.7.x", "tests.py"]:
+                   "certutil", "Potassium 2.7.x", "tests.py", "In-app panel", "panel_bridge.py",
+                   "Self-update hashes", "0.2.0"]:
         check(marker in rd, "readme marker: " + marker)
+    check(os.path.isfile(os.path.join(HERE, "panel_bridge.py")) and os.path.isfile(os.path.join(HERE, "panel.js")),
+          "panel files in repo")
     with open(os.path.join(HERE, "hashes.json"), encoding="utf-8") as f:
         h = json.load(f)
     check(set(h["files"].keys()) == set(core.REQUIRED_FILES), "hashes.json files keys")
     for rel, info in h["files"].items():
         check(len(info["sha256"]) == 64 and info["size"] > 0, "hashes.json entry " + rel)
+        check(info.get("accepted") and info["accepted"][0] == info["sha256"], "hashes.json accepted first " + rel)
+    check("dedadd6f3eb1e3eaa5294aa22ff277c05d29ed7790e2f57a99cc9ebcd9c864dc"
+          in h["files"]["bin/Potassium.dll"]["accepted"], "live dll hash accepted")
+    check("11a4484cb379c3f95b53594e33c114e8e0537f70767b0e564857b38ec94a3b56"
+          in h["files"]["bin/Potassium.exe"]["accepted"], "live exe hash accepted")
+    check("9ea5635566d489d7b18d84e7ac7a882b56c79248564b79af29a63d3a3b478a61" in h["known"]
+          and "eb49692a22b6d911baba253804fc6cb6ed44f957c6820fd990dc4d079ffb40ad" in h["known"],
+          "hashes.json known list")
+    check(h["meta"]["crack"] == core.CRACK_VERSION, "hashes.json meta crack version")
     exp = core.load_expected_hashes(os.path.join(HERE, "hashes.json"))
     check(exp["Potassium.exe"]["sha256"] == h["files"]["Potassium.exe"]["sha256"], "hashes.json parses")
 
@@ -685,6 +1222,10 @@ TESTS = [
     ("agent_memory", test_agent_memory),
     ("autopatch_agent", test_autopatch_agent),
     ("autopatch_requests", test_autopatch_requests),
+    ("app_updated_agent", test_app_updated_agent),
+    ("panel_bridge_ensure", test_panel_bridge_ensure),
+    ("panel_requests", test_panel_requests),
+    ("patcher_status", test_patcher_status),
     ("restart_server", test_restart_server),
     ("self_update", test_self_update),
     ("main_once", test_main_once),

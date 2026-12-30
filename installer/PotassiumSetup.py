@@ -66,9 +66,12 @@ REQUIRED_RUNTIME = (
     "server.crt",
     "server.key",
     "crack_ui.js",
+    "panel_bridge.py",
+    "panel.js",
 )
 RUNTIME_FILES = REQUIRED_RUNTIME + ("hashes.json",)
 OPTIONAL_RUNTIME = ("PotassiumAutoPatch.exe",)
+WEBVIEW2_POLICY_BACKUP = core.WEBVIEW2_POLICY_BACKUP
 
 
 # --------------------------------------------------------------------------- paths
@@ -610,6 +613,36 @@ def _write_sandbox_hashes(paths, pot_dir):
     core.write_json_atomic(dst, data, indent=2)
 
 
+def _merge_hashes(old, new):
+    """Merge accepted/known hashes from the installed hashes.json into the shipped copy."""
+    old = old if isinstance(old, dict) else {}
+    new = new if isinstance(new, dict) else {}
+    out = dict(new)
+    old_files = old.get("files") if isinstance(old.get("files"), dict) else {}
+    files = dict(new.get("files")) if isinstance(new.get("files"), dict) else {}
+    for rel, val in old_files.items():
+        if rel not in files or not isinstance(val, dict):
+            continue
+        cur = files[rel]
+        if isinstance(cur, str):
+            cur = {"sha256": cur, "size": None, "accepted": []}
+        if not isinstance(cur, dict):
+            continue
+        acc = set(core._sha_list(cur.get("accepted"))) | set(core._sha_list(val.get("accepted")))
+        for h in (val.get("sha256"), cur.get("sha256")):
+            if isinstance(h, str) and len(h) == 64:
+                acc.add(h.lower())
+        sha = str(cur.get("sha256") or "").lower()
+        entry = dict(cur)
+        entry["accepted"] = (([sha] + sorted(h for h in acc if h != sha))[:8]) if sha else sorted(acc)[:8]
+        files[rel] = entry
+    out["files"] = files
+    known = set(core._sha_list(old.get("known"))) | set(core._sha_list(new.get("known")))
+    if known:
+        out["known"] = sorted(known)
+    return out
+
+
 def copy_runtime_files(paths, pot_dir, logf=None):
     newer = newer_installed(paths.crack)
     if newer:
@@ -630,6 +663,16 @@ def copy_runtime_files(paths, pot_dir, logf=None):
             continue
         dst = os.path.join(paths.crack, name)
         try:
+            if name == "hashes.json" and os.path.isfile(dst) and not paths.sandbox:
+                old = core.read_json(dst, {})
+                new = core.read_json(src, {})
+                merged = _merge_hashes(old, new)
+                if merged == old:
+                    same.append(name)
+                    continue
+                core.write_json_atomic(dst, merged, indent=2)
+                copied.append(name)
+                continue
             if os.path.isfile(dst) and core.sha256_file(dst) == core.sha256_file(src):
                 same.append(name)
                 continue
@@ -680,10 +723,12 @@ def _ensure_sandbox_pot(paths):
 def verify_potassium(paths, pot_dir):
     crack_hashes = os.path.join(paths.crack, "hashes.json")
     old_hashes = core.HASHES_FILE
+    old_live = core.LIVE_HASHES_FILE
     old_cert = core.cert_in_store
     old_fv = core.file_version
     try:
         core.HASHES_FILE = crack_hashes if os.path.isfile(crack_hashes) else old_hashes
+        core.LIVE_HASHES_FILE = os.path.join(paths.config, "potassium-live-hashes.json")
         if paths.sandbox:
             core.cert_in_store = lambda *a, **k: False
             core.file_version = lambda *a, **k: None
@@ -692,8 +737,56 @@ def verify_potassium(paths, pot_dir):
                            check_server=False, pid_file=paths.pid_file)
     finally:
         core.HASHES_FILE = old_hashes
+        core.LIVE_HASHES_FILE = old_live
         core.cert_in_store = old_cert
         core.file_version = old_fv
+
+
+def webview2_policy_state(paths):
+    j = core.read_json(os.path.join(paths.config, WEBVIEW2_POLICY_BACKUP), {})
+    return j if isinstance(j, dict) else {}
+
+
+def set_webview2_policy(paths, enable=True):
+    """Set or remove the HKLM WebView2 CDP policy for Potassium.exe (sandbox safe)."""
+    backup = os.path.join(paths.config, WEBVIEW2_POLICY_BACKUP)
+    sandbox = os.path.join(paths.root, "webview2-policy.json") if paths.sandbox else None
+    return core.set_webview2_policy(enable, backup_path=backup, sandbox_file=sandbox)
+
+
+def start_panel_bridge(paths):
+    """Start panel_bridge.py hidden (pythonw) with the API token and wait for its pid file."""
+    script = os.path.join(paths.crack, "panel_bridge.py")
+    if not os.path.isfile(script):
+        return {"ok": False, "detail": "panel_bridge.py not found in Crack"}
+    token_path = os.path.join(paths.config, "potassium-panel-token")
+    if paths.sandbox:
+        core.panel_token(token_path)
+        core.write_json_atomic(os.path.join(paths.root, "panel-bridge.json"),
+                               {"started": True, "script": script, "config_dir": paths.config,
+                                "pot_dir": paths.pot_dir, "token": True, "token_file": token_path,
+                                "ts": time.time()}, indent=2)
+        return {"ok": True, "detail": "panel bridge started (sandbox)"}
+    pid_file = os.path.join(paths.config, "potassium-panel.pid")
+    info = core.read_json(pid_file, {})
+    pid = info.get("pid") if isinstance(info, dict) else None
+    if pid and core.pid_alive(pid) and "python" in (core.pid_name(pid) or "").lower():
+        return {"ok": True, "detail": "panel bridge already running (pid %s)" % pid}
+    token = core.panel_token(token_path)
+    cmd = [core.pythonw_exe(), script, "--config-dir", paths.config, "--pot-dir", paths.pot_dir, "--token", token]
+    try:
+        subprocess.Popen(cmd, cwd=paths.crack, env=_child_env(),
+                         creationflags=core.NO_WINDOW | core.NEW_PROCESS_GROUP, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as e:
+        return {"ok": False, "detail": "panel bridge start failed: %s" % e}
+    deadline = time.time() + 6.0
+    while time.time() < deadline:
+        time.sleep(0.25)
+        info = core.read_json(pid_file, {})
+        if isinstance(info, dict) and info.get("pid") and core.pid_alive(info["pid"]):
+            return {"ok": True, "detail": "panel bridge started (pid %s)" % info["pid"]}
+    return {"ok": False, "detail": "panel bridge did not write Config\\potassium-panel.pid"}
 
 
 def backup_originals(paths, pot_dir):
@@ -817,6 +910,7 @@ def _task_xml(task_name, command, arguments, user):
         '    <Principal id="Author">\n'
         '      <UserId>%s</UserId>\n'
         '      <LogonType>InteractiveToken</LogonType>\n'
+        '      <RunLevel>HighestAvailable</RunLevel>\n'
         '    </Principal>\n'
         '  </Principals>\n'
         '  <Settings>\n'
@@ -891,7 +985,7 @@ def register_task(paths, pot_dir):
         try:
             r = subprocess.run(["schtasks", "/Create", "/TN", TASK_NAME,
                                 "/TR", '"%s" %s' % (command, args),
-                                "/SC", "ONLOGON", "/RL", "LIMITED", "/F"],
+                                "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"],
                                capture_output=True, creationflags=core.NO_WINDOW, timeout=60, close_fds=True)
             registered = r.returncode == 0
         except Exception:
@@ -1047,10 +1141,14 @@ def diagnose(paths, pot_dir):
     add("files", not missing, detail)
 
     hash_bad = rep.get("hash_bad") or []
+    self_updated = rep.get("self_updated") or []
     if not rep.get("has_expected_hashes"):
         add("hashes", False, "hashes.json not found in Crack", critical=False)
     elif hash_bad:
         add("hashes", False, "changed since hashes.json: " + ", ".join(hash_bad), critical=False)
+    elif self_updated:
+        add("hashes", True, "%d/%d hashes match hashes.json (self-updated, matches live /hashes: %s)" % (
+            total, total, ", ".join(self_updated)), critical=False)
     else:
         add("hashes", True, "%d/%d hashes match hashes.json" % (total, total), critical=False)
 
@@ -1154,6 +1252,12 @@ def install(paths, logf):
         step("runtime", False, "copy failed: %s" % e)
 
     try:
+        wp = set_webview2_policy(paths, True)
+        step("webview2", wp["ok"], wp["detail"])
+    except Exception as e:
+        step("webview2", False, "webview2 policy failed: %s" % e)
+
+    try:
         ub = ensure_user_bin(paths, logf)
         step("user.bin", ub["ok"], ub["detail"])
     except Exception as e:
@@ -1202,6 +1306,12 @@ def install(paths, logf):
                     step("watcher", False, "started but no heartbeat after 15s (check Crack\\autopatch.log)")
     except Exception as e:
         step("watcher", False, "watcher failed: %s" % e)
+
+    try:
+        pb = start_panel_bridge(paths)
+        step("panel", pb["ok"], pb["detail"])
+    except Exception as e:
+        step("panel", False, "panel bridge failed: %s" % e)
 
     return _finish(steps)
 
@@ -1279,6 +1389,12 @@ def repair(paths, logf, close=False, tool="Installer-Potassium"):
         step("runtime", False, "copy failed: %s" % e)
 
     try:
+        wp = set_webview2_policy(paths, True)
+        step("webview2", wp["ok"], wp["detail"])
+    except Exception as e:
+        step("webview2", False, "webview2 policy failed: %s" % e)
+
+    try:
         hr = apply_hosts(paths, True)
         step("hosts", hr["ok"], hr["detail"])
     except Exception as e:
@@ -1333,6 +1449,12 @@ def repair(paths, logf, close=False, tool="Installer-Potassium"):
                 step("watcher", False, "no heartbeat after 15s (check Crack\\autopatch.log)")
     except Exception as e:
         step("watcher", False, "watcher failed: %s" % e)
+
+    try:
+        pb = start_panel_bridge(paths)
+        step("panel", pb["ok"], pb["detail"])
+    except Exception as e:
+        step("panel", False, "panel bridge failed: %s" % e)
 
     diag = diagnose(paths, paths.pot_dir)
     for c in diag["items"]:

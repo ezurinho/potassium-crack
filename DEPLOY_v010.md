@@ -14,6 +14,7 @@
 - Main commit: `83683e4258a933c06f0b889675f6e1349c7d21a9`
 - Message: `v0.1.0: single auth-host hosts block, Repair inside the installer`
 - Pushed to `origin/main`.
+- Deploy report commit: `4b562c4dc76da1fb55ae3bb638c037481c068728` (this file).
 
 ## Tests
 
@@ -29,14 +30,14 @@
 
 ## Deploy on this PC
 
-- Stopped old watcher pids 9360 and 17404, old authsrv pid 8508. Port 443 free.
-- Restored `bin\Potassium.exe` and `bin\Potassium.dll` from `Crack\Backups` (they had the raw UJHT test files; now they match `hashes.json`).
+- Live Potassium bin files kept (updated by the app): `bin\Potassium.exe` sha256 `11a4484cb379c3f95b53594e33c114e8e0537f70767b0e564857b38ec94a3b56` (17217024 bytes), `bin\Potassium.dll` sha256 `dedadd6f3eb1e3eaa5294aa22ff277c05d29ed7790e2f57a99cc9ebcd9c864dc` (8578048 bytes).
+- Stopped old watcher (`taskkill /IM PotassiumAutoPatch.exe /F /T`) and old authsrv pid 28044. Port 443 free.
 - Ran installer from source with `POTASSIUM_SRC_DIR=<repo>\dist`: `Result: OK (10/10 steps)`.
-  - `runtime   copied 4 files to Crack`
-  - `hosts     added 127.0.0.1 auth-3430394859384.potassium.pro`
-  - `server    server started (pid 28044, port 443)`
+  - `hosts     hosts block already set`
+  - `server    server started (pid 27836, port 443)`
   - `watcher   heartbeat ok (Config\potassium-crack-watch.json)`
-- Watcher processes: PotassiumAutoPatch.exe pids 22104 and 4796. Port 443: pid 28044.
+- Edited `%LOCALAPPDATA%\Potassium\Crack\hashes.json` `files` entries for `bin/Potassium.exe` and `bin/Potassium.dll` to the live hashes and sizes above. Other entries kept.
+- Watcher processes: PotassiumAutoPatch.exe pids 26880 and 26372. Port 443: pid 27836.
 
 ### Patcher status
 
@@ -48,9 +49,9 @@ Potassium Patcher status (crack v0.1.0)
   hashes    : ok    match hashes.json
   hosts     : ok    auth-3430394859384.potassium.pro -> 127.0.0.1
   ca        : ok    trusted
-  server    : ok    pid 28044, port 443, v0.1.0
+  server    : ok    pid 27836, port 443, v0.1.0
   user.bin  : ok    local session (local)
-  heartbeat : ok    6s ago, v0.1.0, patched
+  heartbeat : ok    1s ago, v0.1.0, patched
   OVERALL   : PATCHED
 ```
 
@@ -66,9 +67,10 @@ No api, files, chat or telemetry lines. After 10 s the block is still the same s
 
 ### Heartbeat and agent
 
-- `Config\potassium-crack-watch.json`: `version 0.1.0`, `patched true`, `server true`, `server_pid 28044`, `port 443`, `hosts true`, `ca true`, `files true`, `hashes true`, `agent_status ok`.
+- `Config\potassium-crack-watch.json`: `version 0.1.0`, `patched true`, `server true`, `server_pid 27836`, `port 443`, `hosts true`, `ca true`, `files true`, `hashes true`, `agent_status ok`.
 - `Config\potassium-crack-agent.json`: `status ok`, `summary all good`, `cases []`, `checks 6`, `fixes 6`.
-- After 10 s: heartbeat fresh (11.6 s), `patched true`, `agent_status ok`, hosts block still single line.
+- After 10 s: heartbeat fresh (5.0 s), `patched true`, `hashes true`, `agent_status ok`; agent fresh (6.2 s), `status ok`, `cases []`; hosts block still single line; watcher pids 26880 and 26372 alive.
+- Visible windows check: 17 visible windows, none from Python, cmd, PowerShell, installer or Arreglar. No window opened by the deploy.
 
 ## Gofile
 

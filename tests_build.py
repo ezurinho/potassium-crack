@@ -53,6 +53,7 @@ def test_compile_and_imports():
             py_compile.compile(path, cfile=cfile, doraise=True)
             check(os.path.isfile(cfile), "compiled " + os.path.basename(path))
     mod = load_module("build_potassium", BUILD_SCRIPT)
+    check(mod.VERSION == "0.2.0", "build version 0.2.0")
     check(mod.STEPS == ("autopatch", "installer", "fix", "patcher", "all", "hashes"), "build steps")
     check(mod.EXE_NAMES == {
         "autopatch": "PotassiumAutoPatch.exe",
@@ -64,8 +65,10 @@ def test_compile_and_imports():
     data = mod.data_files()
     names = {os.path.basename(src) for src, _ in data}
     for need in ("potassium_core.py", "potassium_autopatch.py", "authsrv.py", "hashes.json", "api_server.py",
-                 "wss_auth.py", "certs.py", "static_key.json", "ca.crt", "server.crt", "server.key"):
+                 "wss_auth.py", "certs.py", "static_key.json", "ca.crt", "server.crt", "server.key",
+                 "panel_bridge.py", "panel.js"):
         check(need in names, "runtime data " + need)
+    check("panel_bridge.py" in mod.REPO_DATA and "panel.js" in mod.REPO_DATA, "panel files in REPO_DATA")
     dests = {(os.path.basename(src), dest) for src, dest in data}
     check(("potassium_core.py", ".") in dests and ("potassium_core.py", "repo") in dests, "repo data dests")
     check(("api_server.py", "https") in dests and ("wss_auth.py", "wss") in dests, "https/wss data dests")
@@ -97,7 +100,7 @@ def test_release_generator():
         os.makedirs(root)
         os.makedirs(out)
         exes = ["PotassiumAutoPatch.exe", "Installer-Potassium.exe", "Arreglar-Potassium.exe", "PotassiumPatcherCLI.exe"]
-        hashes = {"version": "0.1.0", "files": {}}
+        hashes = {"version": "0.2.0", "files": {}}
         for i, name in enumerate(exes):
             data = ("fake exe " + name + " " + str(i)).encode()
             p = os.path.join(out, name)
@@ -105,7 +108,8 @@ def test_release_generator():
                 f.write(data)
             hashes["files"][name] = {"path": p, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                                      "md5": hashlib.md5(data).hexdigest()}
-        sources = ["potassium_core.py", "potassium_autopatch.py", "authsrv.py", "crack_ui.js", "README.md"]
+        sources = ["potassium_core.py", "potassium_autopatch.py", "authsrv.py", "crack_ui.js",
+                   "panel_bridge.py", "panel.js", "README.md"]
         for name in sources:
             with open(os.path.join(root, name), "w", encoding="utf-8") as f:
                 f.write("# fake " + name + "\n")
@@ -120,8 +124,9 @@ def test_release_generator():
         check(os.path.isfile(vp), "version.json written")
         with open(vp, encoding="utf-8") as f:
             ver = json.load(f)
-        check(ver["version"] == "0.1.0", "version 0.1.0")
-        expected = exes + ["potassium_core.py", "potassium_autopatch.py", "authsrv.py", "crack_ui.js"]
+        check(ver["version"] == "0.2.0" and ver["notes"] == "notes_v0.2.0.md", "version 0.2.0")
+        expected = exes + ["potassium_core.py", "potassium_autopatch.py", "authsrv.py", "crack_ui.js",
+                           "panel_bridge.py", "panel.js"]
         check(sorted(ver["files"].keys()) == sorted(expected), "version files: " + str(list(ver["files"])))
         for name in expected:
             e = ver["files"][name]
@@ -132,13 +137,14 @@ def test_release_generator():
             check(e["sha256"] == hashlib.sha256(data).hexdigest(), "sha256 " + name)
             check(e["size"] == len(data), "size " + name)
             check(e["url"] == "https://github.com/ezurinho/potassium-crack/releases/latest/download/" + name, "url " + name)
-        np = os.path.join(root, "notes_v0.1.0.md")
+        np = os.path.join(root, "notes_v0.2.0.md")
         check(os.path.isfile(np), "notes written")
         with open(np, encoding="utf-8") as f:
             notes = f.read()
-        for marker in ("v0.1.0", "Potassium", "Local auth server", "No sign in", "No VPN", "Watcher + Crack Agent", "Crack panel"):
+        for marker in ("v0.2.0", "Potassium", "Local auth server", "No sign in", "No VPN", "Watcher + Crack Agent",
+                       "Crack panel", "In-app panel", "Self-update hashes"):
             check(marker in notes, "notes marker: " + marker)
-        for name in exes + sources + ["version.json", "notes_v0.1.0.md"]:
+        for name in exes + sources + ["version.json", "notes_v0.2.0.md"]:
             check(os.path.isfile(os.path.join(root, "dist", name)), "dist has " + name)
         with open(os.path.join(root, "dist", "Installer-Potassium.exe"), "rb") as f:
             check(f.read() == b"fake exe Installer-Potassium.exe 1", "exe copied from hashes path")
@@ -282,7 +288,7 @@ def test_patcher_apply_uninstall_sandbox():
                  "PID_FILE", "HOSTS_FILE", "BACKUP_DIR", "USER_BIN", "APP_DATA_DIR", "CA_CERT", "ca_cert_path",
                  "ca_trusted", "ca_trust", "certutil", "server_status", "server_start", "server_stop",
                  "setup_task_watcher", "task_delete", "watcher_stop", "file_version", "flush_dns", "REPO_DIR",
-                 "SERVER_SCRIPT", "HASHES_FILE"]
+                 "SERVER_SCRIPT", "HASHES_FILE", "LIVE_HASHES_FILE", "fetch_live_hashes", "set_webview2_policy"]
         saved = {a: getattr(core, a) for a in attrs}
         orig_deploy = pp.deploy_runtime
         try:
@@ -300,6 +306,10 @@ def test_patcher_apply_uninstall_sandbox():
             core.ca_cert_path = lambda: os.path.join(local, "Crack", "ca.crt")
             core.file_version = lambda p: None
             core.flush_dns = lambda: True
+            core.LIVE_HASHES_FILE = os.path.join(cfg, "potassium-live-hashes.json")
+            core.fetch_live_hashes = lambda timeout=3, urls=None: {}
+            core.set_webview2_policy = lambda enable=True, **kw: (
+                state["calls"].append(["webview2_policy", enable]) or {"ok": True, "detail": "policy fake"})
 
             def fake_certutil(args, timeout=60):
                 state["calls"].append(["certutil"] + list(args))
@@ -364,7 +374,7 @@ def test_patcher_apply_uninstall_sandbox():
             check(state["srv"] and state["ca"], "apply started server and trusted ca (fake)")
             for rel in ("authsrv.py", "potassium_core.py", "potassium_autopatch.py", "hashes.json",
                         "api_server.py", "certs.py", "ca.crt", "server.crt", "server.key",
-                        "wss_auth.py", "static_key.json"):
+                        "wss_auth.py", "static_key.json", "panel_bridge.py", "panel.js"):
                 check(os.path.isfile(os.path.join(local, "Crack", rel)), "deployed Crack/" + rel)
             check(os.path.isfile(os.path.join(local, "Crack", "Backups", "user.bin.orig")), "user.bin backed up")
             check(os.path.isfile(os.path.join(local, "Crack", "Backups", "Potassium.exe")), "Potassium.exe backed up")
@@ -382,6 +392,7 @@ def test_patcher_apply_uninstall_sandbox():
             check(ures["ok"], "uninstall ok: " + " | ".join(ulines))
             calls = [c[0] for c in state["calls"]]
             check("watcher_stop" in calls and "task_delete" in calls and "server_stop" in calls, "uninstall stops watcher/task/server")
+            check(["webview2_policy", False] in state["calls"], "uninstall removes webview2 policy")
             check(not state["srv"] and not state["ca"], "uninstall stopped server and removed ca (fake)")
             with open(hosts, encoding="utf-8") as f:
                 htxt = f.read()

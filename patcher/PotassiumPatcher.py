@@ -26,7 +26,9 @@ for _p in ([SRC_ROOT, HERE] if not FROZEN else [HERE]):
 import potassium_core as core
 
 VERSION = core.CRACK_VERSION
-REPO_FILES = ["potassium_core.py", "potassium_autopatch.py", "authsrv.py", "hashes.json", "crack_ui.js"]
+REPO_FILES = ["potassium_core.py", "potassium_autopatch.py", "authsrv.py", "hashes.json", "crack_ui.js",
+              "panel_bridge.py", "panel.js"]
+WINREG = None
 HTTPS_FILES = ["api_server.py", "certs.py", "ca.crt", "ca.key", "server.crt", "server.key"]
 WSS_FILES = ["wss_auth.py", "static_key.json"]
 REQUIRED = {"potassium_core.py", "potassium_autopatch.py", "authsrv.py", "hashes.json",
@@ -99,6 +101,7 @@ def bind_core(cdir=None):
     core.REPO_DIR = cdir
     core.SERVER_SCRIPT = os.path.join(cdir, "authsrv.py")
     core.HASHES_FILE = os.path.join(cdir, "hashes.json")
+    core.LIVE_HASHES_FILE = os.path.join(core.CONFIG_DIR, "potassium-live-hashes.json")
     core.BACKUP_DIR = os.environ.get("POTASSIUM_BACKUP_DIR") or os.path.join(cdir, "Backups")
     return cdir
 
@@ -168,7 +171,10 @@ def status_lines(pot_dir):
         fdetail = "missing: " + ", ".join(rep.get("missing") or [])
     lines.append(_row("files", ch["files"], fdetail))
     if ch["hashes"]:
-        hdetail = "match hashes.json" if rep.get("has_expected_hashes") else "no hashes.json (skipped)"
+        if rep.get("self_updated"):
+            hdetail = "ok (self-updated): " + ", ".join(rep["self_updated"])
+        else:
+            hdetail = "match hashes.json" if rep.get("has_expected_hashes") else "no hashes.json (skipped)"
     else:
         hdetail = "changed: " + ", ".join(rep.get("hash_bad") or [])
     lines.append(_row("hashes", ch["hashes"], hdetail))
@@ -275,7 +281,10 @@ def apply_crack(pot_dir, log=print, silent=False):
     if not ub["ok"]:
         bits.append("user.bin")
     ok_final = not bits
-    add(9, "Verify", {"ok": ok_final, "detail": "all checks ok" if ok_final else "failed: " + "; ".join(bits)})
+    detail = "all checks ok" if ok_final else "failed: " + "; ".join(bits)
+    if ok_final and final.get("self_updated"):
+        detail += " (self-updated: " + ", ".join(final["self_updated"]) + ")"
+    add(9, "Verify", {"ok": ok_final, "detail": detail})
     return _finish_apply(steps, pot_dir, silent, log)
 
 
@@ -361,7 +370,10 @@ def remove_crack_folder():
     cfg = os.path.abspath(core.CONFIG_DIR)
     if safe(cfg) and os.path.isdir(cfg):
         for name in os.listdir(cfg):
-            if name.startswith("potassium-crack-") or name.startswith("potassium-authsrv."):
+            if (name.startswith("potassium-crack-") or name.startswith("potassium-authsrv.")
+                    or name.startswith("potassium-panel") or name.startswith("potassium-webview2")
+                    or name.startswith("potassium-diagnose") or name.startswith("potassium-update-check")
+                    or name.startswith("potassium-live-hashes")):
                 try:
                     os.remove(os.path.join(cfg, name))
                     removed.append("Config/" + name)
@@ -374,10 +386,15 @@ def remove_crack_folder():
     return {"ok": True, "removed": removed, "backups": keep, "detail": detail}
 
 
+def remove_webview2_policy():
+    return core.set_webview2_policy(False, backup_path=os.path.join(core.CONFIG_DIR, core.WEBVIEW2_POLICY_BACKUP),
+                                    reg=WINREG)
+
+
 def uninstall_crack(pot_dir, log=print, silent=False):
     bind_core()
     steps = []
-    total = 8
+    total = 10
 
     def add(idx, name, fn):
         try:
@@ -397,7 +414,9 @@ def uninstall_crack(pot_dir, log=print, silent=False):
     add(4, "Remove hosts block", lambda: core.hosts_block(False))
     add(5, "Remove local certificate", remove_ca)
     add(6, "Restore user.bin", core.restore_user_bin)
-    add(7, "Remove Crack folder (keep Backups)", remove_crack_folder)
+    add(7, "Stop panel bridge", core.stop_panel_bridge)
+    add(8, "Remove WebView2 policy", remove_webview2_policy)
+    add(9, "Remove Crack folder (keep Backups)", remove_crack_folder)
 
     def do_verify():
         rep = core.verify(pot_dir=pot_dir, check_server=False)
@@ -414,7 +433,7 @@ def uninstall_crack(pot_dir, log=print, silent=False):
         ok = not bits
         return {"ok": ok, "detail": "crack off, Potassium files untouched" if ok else "; ".join(bits)}
 
-    add(8, "Verify", do_verify)
+    add(10, "Verify", do_verify)
     failed = [s for s in steps if not s["ok"]]
     ok = not failed
     if not silent:

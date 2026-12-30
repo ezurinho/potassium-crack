@@ -32,7 +32,7 @@ PYI_WORK = os.path.join(HERE, "pyi")
 HASHES_FILE = os.path.join(ROOT, "build_hashes.json")
 MADIUM_ROOT = r"C:\Users\Administrator\.capy\work\madium-crack"
 NO_WINDOW = 0x08000000
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 STEPS = ("autopatch", "installer", "fix", "patcher", "all", "hashes")
 EXE_NAMES = {
@@ -41,7 +41,8 @@ EXE_NAMES = {
     "fix": "Arreglar-Potassium.exe",
     "patcher": "PotassiumPatcherCLI.exe",
 }
-REPO_DATA = ("potassium_core.py", "potassium_autopatch.py", "authsrv.py", "hashes.json", "crack_ui.js")
+REPO_DATA = ("potassium_core.py", "potassium_autopatch.py", "authsrv.py", "hashes.json", "crack_ui.js",
+             "panel_bridge.py", "panel.js")
 HTTPS_DATA = ("api_server.py", "certs.py", "ca.crt", "server.crt", "server.key")
 WSS_DATA = ("wss_auth.py", "static_key.json")
 
