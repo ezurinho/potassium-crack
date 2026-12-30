@@ -1184,16 +1184,18 @@ def test_ui_docs():
     for name in ap.UPDATE_FILES:
         check(name in v["files"], "version.json lists " + name)
         check("sha256" in v["files"][name] and "url" in v["files"][name], "version.json entry shape " + name)
-    with open(os.path.join(HERE, "notes_v0.2.0.md"), encoding="utf-8") as f:
+    with open(os.path.join(HERE, "notes_v0.2.1.md"), encoding="utf-8") as f:
         notes = f.read()
-    check("v0.2.0" in notes and "Potassium" in notes and "In-app panel" in notes and "Self-update hashes" in notes,
-          "notes file")
+    for marker in ("v0.2.1", "Potassium", "Auth safety guard", "Verified", "potassium-auth-verified.json",
+                   "In-app panel", "Self-update hashes"):
+        check(marker in notes, "notes marker: " + marker)
     with open(os.path.join(HERE, "README.md"), encoding="utf-8") as f:
         rd = f.read()
     for marker in ["How it works", "Install (Installer)", "Arreglar", "Auto-update", "Auto-repair and Crack Agent",
                    "Crack panel", "Restore original and Uninstall", "FAQ", "Notes", "POTASSIUM-CRACK", "127.0.0.1",
                    "certutil", "Potassium 2.7.x", "tests.py", "In-app panel", "panel_bridge.py",
-                   "Self-update hashes", "0.2.0"]:
+                   "Self-update hashes", "0.2.1", "Auth safety guard", "potassium-auth-verified.json",
+                   "potassium-auth-error.json", "Not verified", "attach_blocked", "hidden test", "auth_error"]:
         check(marker in rd, "readme marker: " + marker)
     check(os.path.isfile(os.path.join(HERE, "panel_bridge.py")) and os.path.isfile(os.path.join(HERE, "panel.js")),
           "panel files in repo")
@@ -1215,6 +1217,435 @@ def test_ui_docs():
     check(exp["Potassium.exe"]["sha256"] == h["files"]["Potassium.exe"]["sha256"], "hashes.json parses")
 
 
+def test_auth_verified_core():
+    with tempfile.TemporaryDirectory(prefix="pot_test_authv_") as td:
+        pot = os.path.join(td, "PotassiumDir")
+        cfg = os.path.join(td, "Config")
+        os.makedirs(os.path.join(pot, "bin"))
+        os.makedirs(cfg)
+        dll = os.path.join(pot, "bin", "Potassium.dll")
+        with open(dll, "wb") as f:
+            f.write(b"dll v1")
+        sha1 = core.sha256(b"dll v1")
+        st = core.auth_verified_state(pot, cfg)
+        check(not st["ok"] and "not verified" in st["reason"], "missing verified file is not ok")
+        data = core.set_auth_verified(pot, cfg, by="test", reason="unit")
+        check(data["ok"] and data["dll_sha"] == sha1 and data["by"] == "test" and data["ts"] > 0, "set fields")
+        with open(core.auth_verified_path(cfg), encoding="utf-8") as f:
+            raw = json.load(f)
+        check(raw["ok"] is True and raw["dll_sha"] == sha1 and raw["by"] == "test" and raw["reason"] == "unit",
+              "verified file schema")
+        st = core.auth_verified_state(pot, cfg)
+        check(st["ok"] and "test" in st["reason"] and st["dll_sha"] == sha1, "verified ok with matching sha")
+        with open(dll, "wb") as f:
+            f.write(b"dll v2")
+        st = core.auth_verified_state(pot, cfg)
+        check(not st["ok"] and "changed" in st["reason"], "sha mismatch invalidates: " + str(st))
+        with open(dll, "wb") as f:
+            f.write(b"dll v1")
+        check(core.auth_verified_state(pot, cfg)["ok"], "matching sha ok again")
+        core.clear_auth_verified(pot, cfg, reason="auth error code 1")
+        st = core.auth_verified_state(pot, cfg)
+        check(not st["ok"] and st["reason"] == "auth error code 1", "clear sets reason")
+        with open(core.auth_verified_path(cfg), encoding="utf-8") as f:
+            raw = json.load(f)
+        check(raw["ok"] is False and raw["reason"] == "auth error code 1" and raw["dll_sha"] == sha1,
+              "cleared file schema")
+        with open(core.auth_verified_path(cfg), "w", encoding="utf-8") as f:
+            f.write("{bad json")
+        check(not core.auth_verified_state(pot, cfg)["ok"], "bad json not ok")
+        core.set_auth_verified(pot, cfg, by="test")
+        os.remove(dll)
+        st = core.auth_verified_state(pot, cfg)
+        check(not st["ok"] and "not found" in st["reason"], "missing dll not ok")
+        err = core.set_auth_error(cfg, 1)
+        check(err["code"] == 1 and err["text"] == "Unauthorized", "set auth error text")
+        check(core.auth_error(cfg)["code"] == 1, "read auth error")
+        check(core.clear_auth_error(cfg) and core.auth_error(cfg) is None, "clear auth error")
+        check(core.AUTH_ERROR_TEXT[7] == "Unknown error" and core.AUTH_ERROR_TEXT[9] == "Internal Error 1",
+              "core error table")
+
+
+def test_wss_auth_guard():
+    import asyncio
+    from pathlib import Path
+    import wss_auth
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+    check(wss_auth.AUTH_ERROR_TEXT == core.AUTH_ERROR_TEXT, "wss error table matches core")
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    static_key = os.urandom(32)
+    payload = b"local-test-payload"
+
+    class FakeRequest:
+        def __init__(self):
+            self.headers = {"Authorization": "Bearer local.token"}
+            self.path = "/"
+
+    class FakeWS:
+        def __init__(self, mode):
+            self.remote_address = ("127.0.0.1", 50000)
+            self.request = FakeRequest()
+            self.sent = []
+            self.close_code = None
+            self.close_reason = None
+            self.mode = mode
+            self.session_key = b"S" * 32
+
+        async def send(self, text):
+            self.sent.append(text)
+
+        async def recv(self):
+            obj = json.loads(self.sent[-1])
+            if "message" not in obj:
+                if self.mode == "bad_step2":
+                    return wss_auth.encode_json({"type": wss_auth.TYPE_CLIENT_RSA, "data": {}})
+                pub = serialization.load_der_public_key(wss_auth.b64d(obj["data"]["g"]))
+                cipher = pub.encrypt(self.session_key, padding.OAEP(
+                    mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None))
+                return wss_auth.encode_json({"type": wss_auth.TYPE_CLIENT_RSA, "data": {"g": wss_auth.b64e(cipher)}})
+            plain = wss_auth.decrypt_envelope(self.session_key, obj)
+            msg = json.loads(plain.decode("utf-8"))
+            mtype = msg.get("type")
+            data = msg.get("data") or {}
+            if mtype == wss_auth.TYPE_SERVER_NONCE:
+                if self.mode == "exception_step4":
+                    raise RuntimeError("boom")
+                if self.mode == "unexpected_step4":
+                    return wss_auth.encode_json(wss_auth.encrypt_envelope(
+                        self.session_key, wss_auth.encode_json(
+                            {"type": wss_auth.TYPE_CLIENT_KEEPALIVE_ACK, "data": {}}).encode()))
+                ident = "0123456789ABCDEF0123456789ABCD"
+                reply = {"type": wss_auth.TYPE_CLIENT_IDENTIFIER,
+                         "data": {"identifier": ident, "nonce": data.get("n")}}
+                return wss_auth.encode_json(wss_auth.encrypt_envelope(
+                    self.session_key, wss_auth.encode_json(reply).encode()))
+            if mtype == wss_auth.TYPE_SERVER_CHALLENGE:
+                op = data.get("a")
+                b = int(data.get("b"))
+                c = int(data.get("c"))
+                packed = int(data.get("d"))
+                divisor = packed & 0x7FF
+                xor_mask = (packed >> 11) & 0x3FF
+                offset = (packed >> 21) & 0x3FF
+                lhs = (((b // divisor) - xor_mask) ^ offset) & wss_auth.MASK64
+                rhs = (((c // divisor) ^ xor_mask) - offset) & wss_auth.MASK64
+                if op == wss_auth.OP_ADD:
+                    res = (rhs + lhs) & wss_auth.MASK64
+                elif op == wss_auth.OP_SUB:
+                    res = (lhs - rhs) & wss_auth.MASK64
+                elif op == wss_auth.OP_MUL:
+                    res = (rhs * lhs) & wss_auth.MASK64
+                else:
+                    res = 0
+                if self.mode == "bad_answer":
+                    res ^= 1
+                if res >= (1 << 63):
+                    res -= 1 << 64
+                return wss_auth.encode_json(wss_auth.encrypt_envelope(
+                    self.session_key, wss_auth.encode_json(
+                        {"type": wss_auth.TYPE_CLIENT_ANSWER, "data": {"a": res}}).encode()))
+            if mtype == wss_auth.TYPE_SERVER_KEEPALIVE:
+                return wss_auth.encode_json(wss_auth.encrypt_envelope(
+                    self.session_key, wss_auth.encode_json(
+                        {"type": wss_auth.TYPE_CLIENT_KEEPALIVE_ACK, "data": {}}).encode()))
+            if mtype == wss_auth.TYPE_SERVER_UNLOCK:
+                raise wss_auth.ConnectionClosed(None, None)
+            raise AssertionError("unexpected server type: %r" % (mtype,))
+
+        async def close(self, code=1000, reason=""):
+            self.close_code = code
+            self.close_reason = reason
+
+    async def run_case(mode):
+        with tempfile.TemporaryDirectory(prefix="pot_test_wss_") as td:
+            lp = Path(td) / ("wss_%s.log" % mode)
+            slog = wss_auth.StepLog(lp, echo=False)
+            server = wss_auth.AuthServer(key, static_key, payload, slog, 5.0, 2.0)
+            ws = FakeWS(mode)
+            await asyncio.wait_for(server.handle(ws), timeout=10)
+            slog.close()
+            return ws, lp.read_text(encoding="utf-8")
+
+    def envelope(ws):
+        obj = json.loads(ws.sent[-1])
+        if "message" in obj:
+            return json.loads(wss_auth.decrypt_envelope(ws.session_key, obj).decode("utf-8")), True
+        return obj, False
+
+    ws, logtxt = asyncio.run(run_case("ok"))
+    msg, enc = envelope(ws)
+    check(enc and msg["type"] == wss_auth.TYPE_SERVER_UNLOCK, "unlock encrypted under session key")
+    inner = msg["data"]["a"]
+    check(wss_auth.decrypt_envelope(static_key, inner) == payload, "unlock payload decrypts with static key")
+    check(ws.close_code is None, "no close on success")
+    check("auth_complete=1" in logtxt and "auth ok step=unlock conn=1" in logtxt, "auth ok log line: " + logtxt)
+    check("error_code=" not in logtxt, "no error_code on success")
+
+    ws, logtxt = asyncio.run(run_case("bad_answer"))
+    msg, enc = envelope(ws)
+    check(enc and msg == {"type": wss_auth.TYPE_SERVER_ERROR, "data": {"0": 1}}, "bad answer encrypted error 1")
+    check(ws.close_code == 1000 and ws.close_reason == "auth error", "bad answer close 1000: %r" % ws.close_code)
+    check("error code=1 error_code=1" in logtxt and "error_code=1" in logtxt, "error_code logged")
+    check("close code=1000" in logtxt and "1011" not in logtxt, "close 1000 logged")
+    check("auth ok" not in logtxt, "no auth ok on error")
+
+    ws, logtxt = asyncio.run(run_case("bad_step2"))
+    msg, enc = envelope(ws)
+    check(not enc and msg.get("iv") == "" and msg.get("type") == wss_auth.TYPE_SERVER_ERROR
+          and msg.get("data") == {"0": 2}, "step 2 error uses plaintext fallback: " + str(msg))
+    check(ws.close_code == 1000, "bad step2 close 1000")
+    check("error_code=2" in logtxt, "step2 error_code logged")
+
+    ws, logtxt = asyncio.run(run_case("unexpected_step4"))
+    msg, enc = envelope(ws)
+    check(enc and msg == {"type": wss_auth.TYPE_SERVER_ERROR, "data": {"0": 7}}, "step 4 encrypted error 7")
+    check(ws.close_code == 1000, "step 4 close 1000")
+    check("error_code=7" in logtxt, "step4 error_code logged")
+
+    ws, logtxt = asyncio.run(run_case("exception_step4"))
+    msg, enc = envelope(ws)
+    check(enc and msg == {"type": wss_auth.TYPE_SERVER_ERROR, "data": {"0": 9}}, "exception encrypted error 9")
+    check(ws.close_code == 1000, "exception close 1000 (not 1011)")
+    check("exception type=RuntimeError error_code=9" in logtxt and "1011" not in logtxt, "exception logged")
+
+
+def test_watcher_auth_log():
+    env = FakeEnv()
+    try:
+        core.hosts_block(True, path=env.hosts, backup_dir=env.backups, flush=False)
+        env.ca_state = {"ok": True, "machine": True, "user": True}
+        env.srv.update({"running": True, "version": core.CRACK_VERSION, "pid": 77})
+        core.write_user_bin()
+        crack = os.path.join(env.root, "Crack")
+        os.makedirs(crack, exist_ok=True)
+        wlog = os.path.join(crack, "wss.log")
+        with open(wlog, "w", encoding="utf-8") as f:
+            f.write("2026-12-30T00:00:00.000Z [-] listening host=127.0.0.1 port=18444\n")
+        state = {"pot_dir": env.pot}
+        check(ap._wss_log_path() == wlog, "wss log path in Crack: " + ap._wss_log_path())
+        state = ap.watch_wss_log(state, env.pot)
+        check(not core.auth_verified_state(env.pot, env.cfg)["ok"], "no auth ok yet -> not verified")
+        check(state["auth_verified"] is False, "state auth_verified false")
+        with open(wlog, "a", encoding="utf-8") as f:
+            f.write("2026-12-30T00:00:01.000Z [1] send step=9 type=15b53ac15e2ecee0 encrypted=1\n")
+            f.write("2026-12-30T00:00:01.001Z [1] auth_complete=1\n")
+            f.write("2026-12-30T00:00:01.002Z [1] auth ok step=unlock conn=1\n")
+        state = ap.watch_wss_log(state, env.pot)
+        st = core.auth_verified_state(env.pot, env.cfg)
+        check(st["ok"] and st.get("by") == "live" and st.get("dll_sha") == env.contents["bin/Potassium.dll"],
+              "auth ok verifies with current dll sha: " + str(st))
+        check(state["auth_verified"] is True, "state verified after auth ok")
+        check(not os.path.exists(core.auth_error_path(env.cfg)), "no error file after auth ok")
+        with open(wlog, "a", encoding="utf-8") as f:
+            f.write("2026-12-30T00:00:02.000Z [2] error code=1 error_code=1 reason=wrong_answer\n")
+            f.write("2026-12-30T00:00:02.001Z [2] send type=7dfa34b818e3bda7 encrypted=1 error_code=1 plaintext_bytes=40\n")
+        state = ap.watch_wss_log(state, env.pot)
+        st = core.auth_verified_state(env.pot, env.cfg)
+        check(not st["ok"] and st["reason"] == "auth error code 1", "auth error clears verified: " + str(st))
+        check(state["auth_verified"] is False, "state false after error")
+        err = core.auth_error(env.cfg)
+        check(err and err["code"] == 1 and err["text"] == "Unauthorized" and err["ts"] > 0,
+              "auth error file: " + str(err))
+        with open(ap.LOG, encoding="utf-8") as f:
+            logtxt = f.read()
+        check(logtxt.count("AUTH ERROR code=1: attach disabled") == 1, "auth error logged once: " + logtxt[-300:])
+        ap._write_heartbeat(env.pot, state)
+        with open(core.WATCH_FILE, encoding="utf-8") as f:
+            hb = json.load(f)
+        check(hb.get("auth_verified") is False, "heartbeat auth_verified false")
+        with open(wlog, "a", encoding="utf-8") as f:
+            f.write("2026-12-30T00:00:03.000Z [3] auth ok step=unlock conn=3\n")
+        state = ap.watch_wss_log(state, env.pot)
+        check(core.auth_verified_state(env.pot, env.cfg)["ok"], "auth ok again verifies")
+        check(not os.path.exists(core.auth_error_path(env.cfg)), "auth ok removes error file")
+        check(state["auth_verified"] is True, "state verified again")
+        ap._write_heartbeat(env.pot, state)
+        with open(core.WATCH_FILE, encoding="utf-8") as f:
+            check(json.load(f).get("auth_verified") is True, "heartbeat auth_verified true")
+        partial = "2026-12-30T00:00:04.000Z [4] auth ok step=unl"
+        with open(wlog, "a", encoding="utf-8") as f:
+            f.write(partial)
+        state = ap.watch_wss_log(state, env.pot)
+        check(state["wss_log_offset"] == os.path.getsize(wlog) - len(partial), "partial line not consumed")
+        with open(wlog, "a", encoding="utf-8") as f:
+            f.write("ock conn=4\n")
+        before = state["wss_log_offset"]
+        state = ap.watch_wss_log(state, env.pot)
+        check(state["wss_log_offset"] > before, "partial line completed and consumed")
+        rep = core.verify(pot_dir=env.pot)
+        state = ap.process_once(env.pot, state, report=rep)
+        check(state.get("auth_verified") is True, "process_once stores auth_verified")
+        with open(core.rel_path(env.pot, "bin/Potassium.dll"), "wb") as f:
+            f.write(b"new dll")
+        state = ap.watch_wss_log(state, env.pot)
+        check(state["auth_verified"] is False and not core.auth_verified_state(env.pot, env.cfg)["ok"],
+              "dll change invalidates")
+        with open(wlog, "w", encoding="utf-8") as f:
+            f.write("2026-12-30T00:00:05.000Z [5] auth ok step=unlock conn=5\n")
+        state = ap.watch_wss_log(state, env.pot)
+        check(core.auth_verified_state(env.pot, env.cfg)["ok"], "truncated log processed from start")
+    finally:
+        env.close()
+
+
+def test_agent_auth_error():
+    env = FakeEnv()
+    try:
+        core.hosts_block(True, path=env.hosts, backup_dir=env.backups, flush=False)
+        env.ca_state = {"ok": True, "machine": True, "user": True}
+        env.srv.update({"running": True, "version": core.CRACK_VERSION, "pid": 77})
+        core.write_user_bin()
+        core.set_auth_verified(env.pot, env.cfg, by="test")
+        check(core.auth_verified_state(env.pot, env.cfg)["ok"], "verified before error")
+        core.set_auth_error(env.cfg, 1)
+        state = {"pot_dir": env.pot}
+        state = ap.agent_tick(state, force=True)
+        st = core.auth_verified_state(env.pot, env.cfg)
+        check(not st["ok"] and st["reason"] == "auth error code 1", "agent disabled attach: " + str(st))
+        check(state.get("auth_verified") is False, "state auth_verified false")
+        with open(core.AGENT_FILE, encoding="utf-8") as f:
+            rep = json.load(f)
+        check(rep["status"] == "fixed" and rep["fixed"] and rep["fixed"][0]["id"] == "auth_error"
+              and rep["fixed"][0]["fix"] == "disable_attach", "agent fixed auth_error: " + json.dumps(rep["fixed"]))
+        with open(ap.LOG, encoding="utf-8") as f:
+            check("AGENT FIXED auth_error" in f.read(), "agent fix logged")
+        state["agent_check"] = 0
+        state = ap.agent_tick(state, force=True)
+        with open(core.AGENT_FILE, encoding="utf-8") as f:
+            rep2 = json.load(f)
+        check(rep2["status"] == "warn" and any(c["id"] == "auth_error" and c["state"] == "warn"
+                                              and "attach disabled" in c["detail"] for c in rep2["cases"]),
+              "second tick warns, no loop: " + json.dumps(rep2["cases"]))
+        check(rep2["fixed"] == [], "agent does not loop fixing")
+        check(not core.auth_verified_state(env.pot, env.cfg)["ok"], "agent never re-enables attach")
+        check(core.auth_error(env.cfg) is not None, "agent keeps error file")
+        core.update_settings(**{"crack.auto_repair": False})
+        core.set_auth_verified(env.pot, env.cfg, by="test")
+        state["agent_check"] = 0
+        state = ap.agent_tick(state, force=False)
+        check(not core.auth_verified_state(env.pot, env.cfg)["ok"], "agent disables attach with auto-repair off")
+        core.update_settings(**{"crack.auto_repair": True})
+        core.clear_auth_error(env.cfg)
+        core.set_auth_verified(env.pot, env.cfg, by="live")
+        state["agent_check"] = 0
+        state = ap.agent_tick(state, force=False)
+        with open(core.AGENT_FILE, encoding="utf-8") as f:
+            rep3 = json.load(f)
+        check(rep3["status"] == "ok" and rep3["cases"] == [], "no auth error -> agent ok")
+        check(core.auth_verified_state(env.pot, env.cfg)["ok"], "auth stays verified after agent ok")
+    finally:
+        env.close()
+
+
+def test_auth_guard_panel():
+    import panel_bridge as pb
+    guard = pb.GUARD_JS
+    for marker in ("__TAURI_INTERNALS__", "__TAURI__", "invoke", "__PC_AUTH_OK", "__PC_ATTACH_BLOCKED__",
+                   "Promise.reject", "isAttach", "attach", "auto_attach", "inject", "attach_pid"):
+        check(marker in guard, "guard script marker: " + marker)
+    check("repair_client" not in guard and "detach" not in guard, "guard must not block detach/repair_client")
+    sync_js = pb.auth_sync_js(False)
+    check("window.__PC_AUTH_OK=false" in sync_js and "__PC_ATTACH_BLOCKED__" in sync_js
+          and pb.PRESENCE_JS in sync_js, "auth sync script")
+    check("window.__PC_AUTH_OK=true" in pb.auth_sync_js(True), "auth sync true")
+    node = shutil.which("node")
+    if node:
+        js = (
+            "global.window = {};\n"
+            "window.__TAURI_INTERNALS__ = { calls: [], invoke: function (cmd, args) { this.calls.push(cmd);"
+            " return Promise.resolve('real:' + cmd); } };\n"
+            "window.__TAURI__ = { invoke: function (cmd, args) { return window.__TAURI_INTERNALS__.invoke(cmd, args); } };\n"
+            + guard + "\n"
+            "(async function () {\n"
+            "  var r = {};\n"
+            "  try { await window.__TAURI_INTERNALS__.invoke('attach', { auto: true }); r.attach = 'allowed'; }"
+            " catch (e) { r.attach = 'blocked'; }\n"
+            "  try { await window.__TAURI__.invoke('attach_pid', { pid: 1 }); r.attach_pid = 'allowed'; }"
+            " catch (e) { r.attach_pid = 'blocked'; }\n"
+            "  r.detach = await window.__TAURI_INTERNALS__.invoke('detach', {});\n"
+            "  r.repair = await window.__TAURI_INTERNALS__.invoke('repair_client', {});\n"
+            "  r.calls_before = window.__TAURI_INTERNALS__.calls.slice();\n"
+            "  r.blocked_before = window.__PC_ATTACH_BLOCKED__;\n"
+            "  window.__PC_AUTH_OK = true;\n"
+            "  r.attach_ok = await window.__TAURI_INTERNALS__.invoke('attach', { auto: false });\n"
+            "  r.calls_after = window.__TAURI_INTERNALS__.calls.slice();\n"
+            "  console.log(JSON.stringify(r));\n"
+            "})();\n"
+        )
+        r = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=60, creationflags=core.NO_WINDOW)
+        check(r.returncode == 0, "node guard test rc=%s %s" % (r.returncode, (r.stderr or "")[:300]))
+        out = json.loads((r.stdout or "{}").strip().splitlines()[-1])
+        check(out["attach"] == "blocked" and out["attach_pid"] == "blocked", "attach blocked when not verified: " + str(out))
+        check(out["calls_before"] == ["detach", "repair_client"], "detach/repair allowed, attach never invoked: " + str(out))
+        check(out["blocked_before"] == 2, "blocked counter")
+        check(out["attach_ok"] == "real:attach" and out["calls_after"] == ["detach", "repair_client", "attach"],
+              "attach allowed when verified")
+    with open(os.path.join(HERE, "panel.js"), encoding="utf-8") as f:
+        pjs = f.read()
+    for marker in ('data-pc="v-auth"', 'data-pc="auth-warn"', "Verified",
+                   "Not verified \\u2014 attach blocked",
+                   "Auth not verified: attach is blocked so Roblox never gets an Authentication Error. Run the hidden test first.",
+                   "auth_verified"):
+        check(marker in pjs, "panel.js auth marker: " + marker)
+    with tempfile.TemporaryDirectory(prefix="pot_test_guard_") as td:
+        pot = os.path.join(td, "PotassiumDir")
+        cfg = os.path.join(td, "Config")
+        os.makedirs(os.path.join(pot, "bin"))
+        os.makedirs(cfg)
+        for rel in core.REQUIRED_FILES:
+            with open(core.rel_path(pot, rel), "wb") as f:
+                f.write(("fake " + rel).encode())
+        hashes = os.path.join(td, "hashes.json")
+        with open(hashes, "w", encoding="utf-8") as f:
+            json.dump({"files": {rel: {"sha256": core.sha256_file(core.rel_path(pot, rel)), "size": 1}
+                                 for rel in core.REQUIRED_FILES}}, f)
+        hosts = os.path.join(td, "hosts")
+        with open(hosts, "w", encoding="utf-8") as f:
+            f.write("127.0.0.1 localhost\n")
+        user_bin = os.path.join(td, "user.bin")
+        with open(user_bin, "w", encoding="utf-8") as f:
+            json.dump({"jwt": core.fake_jwt("local"), "username": "local"}, f)
+        opts = pb.parse_args([
+            "--config-dir", cfg, "--pot-dir", pot, "--repo-dir", HERE,
+            "--panel-js", os.path.join(HERE, "panel.js"), "--user-bin", user_bin,
+            "--hashes-file", hashes, "--hosts-file", hosts, "--no-cdp", "--no-spawn", "--once",
+        ])
+        attrs = ["CONFIG_DIR", "CRACK_SETTINGS_FILE", "SETTINGS_FILE", "WATCH_FILE", "AGENT_FILE", "PID_FILE",
+                 "POT_DIR", "USER_BIN", "HASHES_FILE", "HOSTS_FILE", "CA_CERT", "verify"]
+        saved = {a: getattr(core, a) for a in attrs}
+        try:
+            fake_rep = {"ok": False, "patched": False, "crack_version": core.CRACK_VERSION, "checks": {},
+                        "files": {}, "missing": [], "hash_bad": [], "hosts": {"ok": False, "mapped": []},
+                        "ca": {"ok": False}, "server": {"running": False}, "problems": []}
+            core.verify = lambda *a, **k: dict(fake_rep)
+            bridge = pb.Bridge(opts)
+            st = bridge.build_status()
+            check(st["auth_verified"]["ok"] is False and "not verified" in st["auth_verified"]["reason"],
+                  "status auth_verified false: " + str(st.get("auth_verified")))
+            check(st["auth_error"] is None and st["attach_blocked"] == 0, "status auth_error/attach_blocked")
+            check(st["watcher"]["auth_verified"] is False, "status watcher auth_verified")
+            core.set_auth_verified(pot, cfg, by="test")
+            st = bridge.build_status()
+            check(st["auth_verified"]["ok"] is True and "test" in st["auth_verified"]["reason"],
+                  "status auth_verified true: " + str(st["auth_verified"]))
+            core.set_auth_error(cfg, 1)
+            st = bridge.build_status()
+            check(st["auth_error"] and st["auth_error"]["code"] == 1 and st["auth_error"]["text"] == "Unauthorized",
+                  "status auth_error dict: " + str(st["auth_error"]))
+            bridge.attach_blocked = 3
+            check(bridge.build_status()["attach_blocked"] == 3, "status attach_blocked count")
+            with open(core.rel_path(pot, "bin/Potassium.dll"), "wb") as f:
+                f.write(b"changed dll")
+            st = bridge.build_status()
+            check(st["auth_verified"]["ok"] is False and "changed" in st["auth_verified"]["reason"],
+                  "status invalidates on dll change")
+        finally:
+            for a, v in saved.items():
+                setattr(core, a, v)
+
+
 TESTS = [
     ("hosts_text", test_hosts_text),
     ("hosts_file", test_hosts_file),
@@ -1231,6 +1662,11 @@ TESTS = [
     ("main_once", test_main_once),
     ("single_instance", test_single_instance),
     ("authsrv", test_authsrv),
+    ("auth_verified_core", test_auth_verified_core),
+    ("wss_auth_guard", test_wss_auth_guard),
+    ("watcher_auth_log", test_watcher_auth_log),
+    ("agent_auth_error", test_agent_auth_error),
+    ("auth_guard_panel", test_auth_guard_panel),
     ("ui_docs", test_ui_docs),
 ]
 

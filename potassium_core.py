@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-CRACK_VERSION = "0.2.0"
+CRACK_VERSION = "0.2.1"
 REPO_URL = "https://github.com/ezurinho/potassium-crack"
 UPDATE_MANIFEST = os.environ.get("POTASSIUM_UPDATE_URL", REPO_URL + "/releases/latest/download/version.json")
 
@@ -1161,6 +1161,101 @@ def restore_user_bin(path=None, backup_dir=None):
         return {"ok": True, "restored": False, "path": p, "detail": "no user.bin backup (nothing to restore)"}
     except Exception as e:
         return {"ok": False, "restored": False, "path": p, "detail": "user.bin restore failed: %s" % e}
+
+
+# --------------------------------------------------------------------------- auth verified state
+
+AUTH_VERIFIED_FILE = "potassium-auth-verified.json"
+AUTH_ERROR_FILE = "potassium-auth-error.json"
+AUTH_ERROR_TEXT = {
+    0: "Expired token",
+    1: "Unauthorized",
+    2: "Invalid token",
+    3: "Invalid user",
+    4: "HWID Mismatch! Use the /reset_hwid command to reset your HWID",
+    5: "Ratelimited",
+    6: "SESSION_INVALIDATED",
+    7: "Unknown error",
+    8: "Timed out",
+    9: "Internal Error 1",
+    10: "Internal Error 3",
+    11: "Internal Error 2",
+    12: "Internal Error 4",
+}
+
+
+def auth_verified_path(cfg_dir=None):
+    return os.path.join(cfg_dir or CONFIG_DIR, AUTH_VERIFIED_FILE)
+
+
+def auth_error_path(cfg_dir=None):
+    return os.path.join(cfg_dir or CONFIG_DIR, AUTH_ERROR_FILE)
+
+
+def auth_verified_state(pot_dir=None, cfg_dir=None):
+    """ok=True only when the verified file says ok and its dll_sha matches bin\\Potassium.dll."""
+    base = pot_dir or POT_DIR
+    p = auth_verified_path(cfg_dir)
+    if not os.path.isfile(p):
+        return {"ok": False, "reason": "auth not verified yet (run the hidden test)"}
+    data = read_json(p, None)
+    if not isinstance(data, dict) or not data:
+        return {"ok": False, "reason": "auth verified file is invalid"}
+    if data.get("ok") is not True:
+        return {"ok": False, "reason": str(data.get("reason") or "auth not verified")}
+    dll_sha = sha256_file(rel_path(base, "bin/Potassium.dll"))
+    if not dll_sha:
+        return {"ok": False, "reason": "bin/Potassium.dll not found; auth not verified"}
+    saved = str(data.get("dll_sha") or "").strip().lower()
+    if saved != dll_sha:
+        return {"ok": False, "reason": "bin/Potassium.dll changed since auth was verified"}
+    return {"ok": True, "reason": "auth verified (%s)" % (data.get("by") or "unknown"),
+            "by": data.get("by"), "ts": data.get("ts"), "dll_sha": dll_sha}
+
+
+def set_auth_verified(pot_dir=None, cfg_dir=None, by="live", reason="wss handshake ok", dll_sha=None):
+    base = pot_dir or POT_DIR
+    sha = (dll_sha if dll_sha is not None else sha256_file(rel_path(base, "bin/Potassium.dll")) or "").lower()
+    ok = bool(sha)
+    data = {"ok": ok, "ts": time.time(), "dll_sha": sha, "by": by,
+            "reason": reason if ok else "bin/Potassium.dll not found"}
+    write_json_atomic(auth_verified_path(cfg_dir), data, indent=2)
+    return data
+
+
+def clear_auth_verified(pot_dir=None, cfg_dir=None, reason="auth not verified", by="watcher", dll_sha=None):
+    base = pot_dir or POT_DIR
+    sha = (dll_sha if dll_sha is not None else sha256_file(rel_path(base, "bin/Potassium.dll")) or "").lower()
+    data = {"ok": False, "ts": time.time(), "dll_sha": sha, "by": by, "reason": reason}
+    write_json_atomic(auth_verified_path(cfg_dir), data, indent=2)
+    return data
+
+
+def auth_error(cfg_dir=None):
+    data = read_json(auth_error_path(cfg_dir), None)
+    return data if isinstance(data, dict) and data else None
+
+
+def set_auth_error(cfg_dir=None, code=7, text=None):
+    try:
+        code = int(code)
+    except Exception:
+        code = 7
+    txt = text or AUTH_ERROR_TEXT.get(code, "Unknown error")
+    data = {"ts": time.time(), "code": code, "text": txt}
+    write_json_atomic(auth_error_path(cfg_dir), data, indent=2)
+    return data
+
+
+def clear_auth_error(cfg_dir=None):
+    p = auth_error_path(cfg_dir)
+    try:
+        if os.path.isfile(p):
+            os.remove(p)
+            return True
+    except Exception:
+        pass
+    return False
 
 
 # --------------------------------------------------------------------------- panel bridge helpers

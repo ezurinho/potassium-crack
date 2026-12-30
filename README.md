@@ -2,7 +2,7 @@
 
 Local auth server for Potassium 2.7.x on Windows. No sign in, no VPN, no real account. Made by Ezur746.
 
-Current version: **0.2.0** (in-app panel, self-update hash handling, Repair from the panel).
+Current version: **0.2.1** (auth safety guard: attach stays blocked until the WSS handshake is verified on the current `bin\Potassium.dll`).
 
 Potassium is a Tauri app (`Potassium.exe`) plus an executor (`bin\Potassium.dll`). It logs in over HTTPS and then opens a TLS WebSocket to `auth-3430394859384.potassium.pro` to unlock scripts. This crack answers both on your own PC.
 
@@ -17,6 +17,20 @@ Potassium is a Tauri app (`Potassium.exe`) plus an executor (`bin\Potassium.dll`
 
 What this crack does **not** do: it does not patch Potassium binaries, does not add Defender exclusions, does not change the driver blocklist and does not write into other processes. Your Potassium files are only read, backed up to `Backups\`, and put back if they go missing.
 
+## Auth safety guard
+
+Roblox must never show the executor "Authentication Error" dialog and must never crash from a failed auth. The crack only lets the app attach/inject when the WSS handshake is verified, and the verification is tied to the current `bin\Potassium.dll`.
+
+- `Config\potassium-auth-verified.json` holds `{"ok": true|false, "ts": ..., "dll_sha": "<sha256 of bin\Potassium.dll>", "by": "test"|"live"|"installer", "reason": "..."}`. A missing file means "not verified". `potassium_core.auth_verified_state(pot_dir, cfg_dir)` returns `ok` only when `ok` is true and `dll_sha` equals the current `bin\Potassium.dll` sha256, so a Potassium self-update invalidates it right away.
+- `Config\potassium-auth-error.json` holds `{"ts", "code", "text"}` for the last auth error (`AUTH_ERROR_TEXT` table). The panel shows it in `/status` as `auth_error`.
+- **WSS error path**: every handshake error sends the encrypted error envelope `{"type":"7dfa34b818e3bda7","data":{"0":code}}` when a session key exists (plaintext fallback only for step 1/2) and closes with code 1000. A successful handshake logs `auth ok step=unlock conn=<id>`; errors keep `error_code=<code>`.
+- **Watcher**: `potassium_autopatch.py` reads new `wss.log` lines. `auth ok` -> `set_auth_verified(ok=True, by="live", dll_sha=current)` and removes the error file. An error line with `error_code=` -> writes `Config\potassium-auth-error.json`, clears the verified state (`ok=false`, reason `auth error code N`) and logs `AUTH ERROR code=N: attach disabled`. The heartbeat includes `auth_verified`.
+- **Agent case `auth_error`**: fix `disable_attach` makes sure `auth_verified` stays `ok=false`. It never loops and never re-enables attach.
+- **In-app guard**: `panel_bridge.py` injects a document-start guard with `Page.addScriptToEvaluateOnNewDocument` + `Runtime.evaluate`. It wraps `window.__TAURI_INTERNALS__.invoke` (and `window.__TAURI__.invoke` when present) and blocks attach-like calls (`attach`, `attach_*`, `auto_attach`, `inject`, `inject_dll`) while `window.__PC_AUTH_OK` is false, returning a rejected promise without calling the real invoke. `detach` and `repair_client` are not blocked. The bridge re-evaluates the verified state and pushes `window.__PC_AUTH_OK` every poll; blocked calls are logged and counted in `/status` as `attach_blocked`.
+- **Panel**: the status grid has an **Auth** row (`Verified` or `Not verified — attach blocked`) and shows this warning when not verified: "Auth not verified: attach is blocked so Roblox never gets an Authentication Error. Run the hidden test first."
+- **Installer**: a fresh install leaves `potassium-auth-verified.json` missing/false (it never auto-verifies). Repair keeps an existing verified file only while `bin\Potassium.dll` still matches; if the dll changed it clears it.
+- **Restore original / Uninstall**: clears the verified state (attach stays blocked) and removes the auth state files.
+
 ## Files
 
 | File | What it does |
@@ -25,11 +39,11 @@ What this crack does **not** do: it does not patch Potassium binaries, does not 
 | `potassium_autopatch.py` | Hidden watcher: heartbeat, auto-update, auto-repair, Crack Agent, restore/uninstall requests, in-app panel bridge, Repair/Diagnose/Update check requests. |
 | `authsrv.py` | Local auth server launcher. Imports `..\https\api_server.py` and `..\wss\wss_auth.py` and puts one TLS listener on port 443. |
 | `crack_ui.js` | Crack panel source (plain JS, `data-mc` attributes, no framework). |
-| `panel_bridge.py` | Hidden in-app panel helper: injects `panel.js` into the Potassium window through WebView2 CDP and serves the local control API on `127.0.0.1:18445` with a random token. |
-| `panel.js` | In-app **Potassium Crack** button and panel (Repair, Diagnose, Run agent now, Check for update, Start watcher, Uninstall). |
+| `panel_bridge.py` | Hidden in-app panel helper: injects the attach guard and `panel.js` into the Potassium window through WebView2 CDP, pushes the auth flag every poll and serves the local control API on `127.0.0.1:18445` with a random token. |
+| `panel.js` | In-app **Potassium Crack** button and panel with the Auth row and warning banner (Repair, Diagnose, Run agent now, Check for update, Start watcher, Uninstall). |
 | `hashes.json` | Expected SHA-256 for the Potassium install files (with accepted/known hashes for the live 2.7.6 files) and the `/hashes` map for the local API. |
 | `version.json` | Update manifest template for GitHub releases. |
-| `notes_v0.2.0.md` | Release notes template. |
+| `notes_v0.2.1.md` | Release notes template. |
 | `installer/PotassiumSetup.py` | Installer and repair app: fake `user.bin`, single auth-host block, CA in CurrentUser Root, hidden server, watcher, WebView2 CDP policy and panel bridge. GUI has Install and Repair buttons. `--repair`, `--silent`, `--test DIR` modes. |
 | `fix/Arreglar-Potassium.py` | Fallback one-click fix and diagnose. Never closes Potassium unless `--close`. Version guard keeps a newer crack. `--silent` and `--test DIR` modes. |
 | `tests.py` | Unit tests. Run `python tests.py`, it prints `REPO OK`. |
@@ -41,6 +55,8 @@ Runtime files (created on demand):
 - `%LOCALAPPDATA%\Potassium\Crack\` - runtime files (`authsrv.py`, `potassium_core.py`, `potassium_autopatch.py`, `api_server.py`, `wss_auth.py`, `certs.py`, `static_key.json`, `ca.crt`, `server.crt`, `server.key`, `crack_ui.js`, `panel_bridge.py`, `panel.js`, `hashes.json`, `PotassiumAutoPatch.exe`).
 - `%LOCALAPPDATA%\Potassium\Crack\Backups\` - one copy of each original Potassium file, `hosts.orig` and `user.bin.orig`.
 - `%LOCALAPPDATA%\Potassium\Crack\setup.log`, `fix.log`, `autopatch.log`, `autopatch_state.json`, `crack_version.json`, `agent_memory.json` - logs and watcher files.
+- `%LOCALAPPDATA%\Potassium\Config\potassium-auth-verified.json` - WSS auth verified state (`ok`, `ts`, `dll_sha`, `by`, `reason`).
+- `%LOCALAPPDATA%\Potassium\Config\potassium-auth-error.json` - last WSS auth error (`ts`, `code`, `text`).
 - `%LOCALAPPDATA%\Potassium\Config\potassium-crack-watch.json` - watcher heartbeat.
 - `%LOCALAPPDATA%\Potassium\Config\potassium-crack-agent.json` - agent report.
 - `%LOCALAPPDATA%\Potassium\Config\potassium-crack-settings.json` - panel settings and requests.
@@ -80,7 +96,8 @@ The **Repair** button in the installer runs the one-click fix. From a terminal o
 - **Single instance**: mutex `Local\PotassiumAutoPatch`.
 - **Args**: `--exe PATH` (Potassium.exe or its folder), `--dir PATH` (Potassium folder), `--once` (one check, one update check, one agent pass, heartbeat, exit), `--update` (force an update check).
 - **Heartbeat** every 5 seconds in `Config\potassium-crack-watch.json`:
-  `version`, `ts`, `pot_dir`, `patched`, `server`, `server_pid`, `server_version`, `port`, `hosts`, `ca`, `files`, `hashes`, `self_updated`, `app_version`, `gui_name`, `latest`, `latest_ts`, `agent_status`, `agent_summary`.
+  `version`, `ts`, `pot_dir`, `patched`, `server`, `server_pid`, `server_version`, `port`, `hosts`, `ca`, `files`, `hashes`, `self_updated`, `app_version`, `gui_name`, `latest`, `latest_ts`, `agent_status`, `agent_summary`, `auth_verified`.
+- **WSS auth log**: reads new `wss.log` lines. `auth ok` verifies the handshake for the current `bin\Potassium.dll` and clears the auth error file; an error line with `error_code=` writes `Config\potassium-auth-error.json`, disables attach (`auth error code N`) and logs `AUTH ERROR code=N: attach disabled`.
 - **Requests from the panel** read from `Config\potassium-crack-settings.json`:
   `crack.agent_run_requested`, `crack.diagnose_requested`, `crack.update_requested`, `crack.update_check_requested`, `crack.repair_requested`, `crack.start_watcher_requested`, `crack.restore_requested`, `crack.uninstall_requested`.
 - **Panel bridge**: starts `panel_bridge.py` hidden on start and checks every 30 s (`Config\potassium-panel.pid`). If the bridge is dead it starts it again with `pythonw` and the token from `Config\potassium-panel-token`.
@@ -123,6 +140,7 @@ The watcher runs the Crack Agent every 5 seconds. The agent has 5 steps: **obser
 | `ca_missing` | `ca.crt` is not trusted | `trust_ca` (machine + user), `trust_ca_user` (user only) |
 | `server_down` | The local auth server is not running | `start_server`, `restart_server` |
 | `server_version_mismatch` | The running server is from an older crack version | `restart_server` |
+| `auth_error` | `Config\potassium-auth-error.json` exists and attach is still enabled | `disable_attach` (keeps `auth_verified` false; never loops, never re-enables) |
 
 Agent rules:
 
@@ -165,7 +183,8 @@ The panel talks to the watcher through `Config\potassium-crack-settings.json` an
 
 `panel_bridge.py` injects `panel.js` into the Potassium window through WebView2 CDP (`127.0.0.1:9333`, only while the HKLM policy is set) and serves a small local API on `127.0.0.1:18445`:
 
-- A floating **Potassium Crack** button at the bottom right opens the panel with status rows (Auto-patch, Server, Hosts, Certificate, Agent, Learned) and buttons: **Diagnose**, **Run agent now**, **Check for update**, **Repair**, **Start watcher**, **Uninstall**.
+- A floating **Potassium Crack** button at the bottom right opens the panel with status rows (Auth, Auto-patch, Server, Hosts, Certificate, Agent, Learned) and buttons: **Diagnose**, **Run agent now**, **Check for update**, **Repair**, **Start watcher**, **Uninstall**.
+- The **Auth** row shows `Verified` or `Not verified — attach blocked`. When not verified, a compact warning banner says: "Auth not verified: attach is blocked so Roblox never gets an Authentication Error. Run the hidden test first."
 - Every request needs `X-Panel-Token`; the random token lives in `Config\potassium-panel-token` and is injected into `panel.js` by the bridge. It is never written to the log or `/status`.
 - The bridge writes `Config\potassium-panel.pid` and `Config\potassium-panel.log`, and exits if another bridge is already running.
 - The watcher starts the bridge hidden (`pythonw`, `CREATE_NO_WINDOW`, `close_fds=True`) on start and every 30 seconds if it is down.
@@ -197,7 +216,9 @@ The tests use temp folders and fake stores. They never touch the real hosts file
 
 **Does it change my Potassium files?** No. It only reads them, hashes them, backs them up to `Backups\` once, and restores them if they go missing.
 
-**Potassium opens but scripts do not run.** Open the Crack panel and click **Diagnose**. Check that Server, Hosts and Certificate are green. If the executor cannot connect, check `potassium-authsrv.log`, `..\https\api.log` and `..\wss\wss.log`.
+**Potassium opens but scripts do not run.** Open the Crack panel and click **Diagnose**. Check that Auth, Server, Hosts and Certificate are green. If the executor cannot connect, check `potassium-authsrv.log`, `..\https\api.log` and `..\wss\wss.log`.
+
+**Why is attach blocked?** The panel shows **Not verified — attach blocked** until the WSS handshake passes on the current `bin\Potassium.dll`. Run the hidden Roblox test first; when the handshake logs `auth ok`, the watcher marks it verified and attach works. A Potassium update that changes `bin\Potassium.dll` blocks attach again until the next hidden test.
 
 **The hosts block does not save.** The hosts file needs administrator rights. Run the Installer as administrator and click **Repair** (or run `Installer-Potassium.exe --repair`).
 
@@ -215,5 +236,6 @@ The tests use temp folders and fake stores. They never touch the real hosts file
 
 - Built for **Potassium 2.7.x** (UI 1.8.1, resource `UJHTsWfaQaTkMszMqHbjxeufjJRbDyJL`, gui `OpXOyuApWKTlFzrV`).
 - If Potassium changes its auth protocol, update the message ids, static key and handshake in `..\wss\wss_auth.py`, the endpoints in `..\https\api_server.py`, then bump `CRACK_VERSION` in `potassium_core.py` and publish a new `version.json`.
-- If Potassium updates its binaries, the watcher accepts the live `/hashes` values and records them in `hashes.json` (`app_updated` → `refresh_hashes`). You can also run the Installer again (Install or Repair).
+- If Potassium updates its binaries, the watcher accepts the live `/hashes` values and records them in `hashes.json` (`app_updated` → `refresh_hashes`). You can also run the Installer again (Install or Repair). A new `bin\Potassium.dll` sha also clears the auth verification until the hidden test passes again.
+- Auth is verified only for the current `bin\Potassium.dll` sha. Repair keeps the verified file while the sha matches; a fresh install starts not verified.
 - Only hosts + local CA + local server + the WebView2 debug policy for `Potassium.exe` are changed on your PC. Restore original or Uninstall undoes all of them.

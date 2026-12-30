@@ -66,21 +66,24 @@ OP_MUL = "1a6b9e3d4f2c7a08"  # result = rhs * lhs
 OPS = (OP_ADD, OP_SUB, OP_MUL)
 
 # Client-side error dialog table (show_auth_error_dialog).
-AUTH_ERROR_TEXT = {
-    0: "Expired token",
-    1: "Unauthorized",
-    2: "Invalid token",
-    3: "Invalid user",
-    4: "HWID Mismatch! Use the /reset_hwid command to reset your HWID",
-    5: "Ratelimited",
-    6: "SESSION_INVALIDATED",
-    7: "Unknown error",
-    8: "Timed out",
-    9: "Internal Error 1",
-    10: "Internal Error 3",
-    11: "Internal Error 2",
-    12: "Internal Error 4",
-}
+try:
+    from potassium_core import AUTH_ERROR_TEXT
+except Exception:
+    AUTH_ERROR_TEXT = {
+        0: "Expired token",
+        1: "Unauthorized",
+        2: "Invalid token",
+        3: "Invalid user",
+        4: "HWID Mismatch! Use the /reset_hwid command to reset your HWID",
+        5: "Ratelimited",
+        6: "SESSION_INVALIDATED",
+        7: "Unknown error",
+        8: "Timed out",
+        9: "Internal Error 1",
+        10: "Internal Error 3",
+        11: "Internal Error 2",
+        12: "Internal Error 4",
+    }
 
 MASK64 = (1 << 64) - 1
 
@@ -309,21 +312,15 @@ class AuthServer:
             session_key = await self._run_handshake(ws, conn_id, log, conn_state)
             await self._post_auth_loop(ws, conn_id, log, session_key)
         except HandshakeError as err:
-            log.write(conn_id, f"error code={err.code} reason={err.reason}")
+            log.write(conn_id, f"error code={err.code} error_code={err.code} reason={err.reason}")
             await self._send_error(ws, conn_id, log, conn_state["session_key"], err.code)
-            try:
-                await ws.close(code=1000, reason="auth error")
-            except Exception:
-                pass
+            await self._close_ws(ws, conn_id, log, 1000, "auth error")
         except ConnectionClosed as exc:
             log.write(conn_id, f"close code={getattr(exc, 'code', 'unknown')}")
         except Exception as exc:  # never log exception text: it may embed payload bytes
-            log.write(conn_id, f"exception type={type(exc).__name__}")
-            try:
-                await self._send_error(ws, conn_id, log, conn_state["session_key"], 9)
-                await ws.close(code=1011)
-            except Exception:
-                pass
+            log.write(conn_id, f"exception type={type(exc).__name__} error_code=9")
+            await self._send_error(ws, conn_id, log, conn_state["session_key"], 9)
+            await self._close_ws(ws, conn_id, log, 1000, "auth error")
 
     async def _run_handshake(self, ws, conn_id: int, log: StepLog, conn_state: dict) -> bytes:
         # Step 1: plaintext JSON with a dummy iv key, carrying the RSA SPKI key.
@@ -470,6 +467,7 @@ class AuthServer:
             ),
         )
         log.write(conn_id, "auth_complete=1")
+        log.write(conn_id, f"auth ok step=unlock conn={conn_id}")
         return session_key
 
     async def _post_auth_loop(self, ws, conn_id: int, log: StepLog, session_key: bytes) -> None:
@@ -496,9 +494,10 @@ class AuthServer:
             try:
                 msg = self._decode_incoming(raw, conn_id, log, step, session_key)
             except HandshakeError as err:
-                log.write(conn_id, f"post_auth_error code={err.code} reason={err.reason}")
-                step += 1
-                continue
+                log.write(conn_id, f"post_auth_error code={err.code} error_code={err.code} reason={err.reason}")
+                await self._send_error(ws, conn_id, log, session_key, err.code)
+                await self._close_ws(ws, conn_id, log, 1000, "auth error")
+                return
             if msg is None:
                 step += 1
                 continue
@@ -611,6 +610,20 @@ class AuthServer:
             conn_id,
             f"send step={step} type={obj['type']} encrypted=1 plaintext_bytes={len(plain)} wire_bytes={len(wire)}{tail}",
         )
+
+    async def _close_ws(
+        self,
+        ws,
+        conn_id: int,
+        log: StepLog,
+        code: int,
+        reason: str = "",
+    ) -> None:
+        try:
+            await ws.close(code=code, reason=reason)
+            log.write(conn_id, f"close code={code}")
+        except Exception:
+            log.write(conn_id, f"close_failed code={code}")
 
     async def _send_error(
         self,

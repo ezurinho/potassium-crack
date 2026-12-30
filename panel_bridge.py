@@ -18,6 +18,7 @@ policy (AdditionalBrowserArguments) is set. See INTEGRATION.md.
 import argparse
 import atexit
 import base64
+import hashlib
 import hmac
 import json
 import os
@@ -57,6 +58,86 @@ PRESENCE_JS = (
     "!!(window.__pcPanel && document.getElementById('pc-fab') "
     "&& document.getElementById('pc-panel'))"
 )
+
+GUARD_JS = r"""(function () {
+  if (window.__PC_GUARD_INSTALLED__ && window.__PC_GUARD_READY__) return;
+  window.__PC_GUARD_INSTALLED__ = true;
+  if (typeof window.__PC_AUTH_OK === "undefined") window.__PC_AUTH_OK = false;
+  if (typeof window.__PC_ATTACH_BLOCKED__ !== "number") window.__PC_ATTACH_BLOCKED__ = 0;
+  var BLOCK = { attach: 1, attach_pid: 1, attach_process: 1, attach_client: 1, attach_roblox: 1,
+    attach_all: 1, auto_attach: 1, inject: 1, inject_dll: 1 };
+  function isAttach(cmd) {
+    if (typeof cmd !== "string") return false;
+    var c = cmd.toLowerCase();
+    if (BLOCK[c] === 1) return true;
+    return c.indexOf("attach_") === 0 || c.indexOf("attach-") === 0
+      || c.indexOf("attach.") === 0 || c.indexOf("attach:") === 0;
+  }
+  function wrap(obj, key) {
+    if (!obj) return false;
+    var orig;
+    try { orig = obj[key]; } catch (e) { return false; }
+    if (typeof orig !== "function") return false;
+    if (orig.__pcGuard) return true;
+    function guarded() {
+      var cmd = arguments[0];
+      if (isAttach(cmd) && window.__PC_AUTH_OK !== true) {
+        window.__PC_ATTACH_BLOCKED__ = (window.__PC_ATTACH_BLOCKED__ || 0) + 1;
+        try { console.warn("[Potassium Crack] blocked attach: auth not verified"); } catch (e) {}
+        return Promise.reject(new Error("Auth not verified: attach is blocked"));
+      }
+      return orig.apply(this, arguments);
+    }
+    guarded.__pcGuard = true;
+    try { obj[key] = guarded; } catch (e) {}
+    try {
+      if (obj[key] !== guarded) {
+        Object.defineProperty(obj, key, { value: guarded, configurable: true, writable: true });
+      }
+    } catch (e) {}
+    try { return obj[key] === guarded; } catch (e) { return false; }
+  }
+  function install() {
+    var ok = false;
+    try { if (window.__TAURI_INTERNALS__) ok = wrap(window.__TAURI_INTERNALS__, "invoke") || ok; } catch (e) {}
+    try { if (window.__TAURI__) ok = wrap(window.__TAURI__, "invoke") || ok; } catch (e) {}
+    try { if (window.__TAURI__ && window.__TAURI__.core) ok = wrap(window.__TAURI__.core, "invoke") || ok; } catch (e) {}
+    if (ok) window.__PC_GUARD_READY__ = true;
+    return ok;
+  }
+  if (install()) window.__PC_GUARD_READY__ = true;
+  if (!window.__PC_GUARD_READY__ && !window.__PC_GUARD_TIMER__) {
+    var tries = 0;
+    window.__PC_GUARD_TIMER__ = setInterval(function () {
+      tries += 1;
+      if (install() || tries >= 200) {
+        clearInterval(window.__PC_GUARD_TIMER__);
+        window.__PC_GUARD_TIMER__ = null;
+        window.__PC_GUARD_READY__ = true;
+      }
+    }, 25);
+  }
+})();"""
+
+
+def auth_sync_js(ok):
+    flag = "true" if ok else "false"
+    return (
+        "(function(){window.__PC_AUTH_OK=%s;"
+        "var n=Number(window.__PC_ATTACH_BLOCKED__)||0;window.__PC_ATTACH_BLOCKED__=0;"
+        "return {present:%s,guard:!!window.__PC_GUARD_READY__,blocked:n};})()"
+    ) % (flag, PRESENCE_JS)
+
+
+def sha256_file(path):
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except Exception:
+        return None
 
 
 # --------------------------------------------------------------------------- helpers
@@ -462,6 +543,7 @@ class Bridge:
         self.cache_ttl = max(0.0, float(opts.cache_ttl))
         self.cdp_enabled = not opts.no_cdp
         self.no_spawn = bool(opts.no_spawn)
+        self.quiet = bool(getattr(opts, "once", False) or getattr(opts, "status", False))
         self.token = (opts.token if opts.token is not None else os.environ.get("POTASSIUM_PANEL_TOKEN") or "").strip()
         self.core = None
         self.repo_dir = None
@@ -473,6 +555,9 @@ class Bridge:
         self._panel_warned = False
         self._cdp_note = ""
         self._ticks = 0
+        self.auth_state = {"ok": False, "reason": "auth not checked"}
+        self._auth_logged = None
+        self.attach_blocked = 0
         self._already_running = False
         self.stop_event = threading.Event()
         self.started = time.time()
@@ -484,6 +569,7 @@ class Bridge:
         self.cdp_state = {
             "available": False, "connected": False, "injected": False, "target_url": None,
             "last_error": None, "injected_at": None, "inject_count": 0,
+            "guard_installed": False, "guard_at": None,
         }
         self.load_core()
 
@@ -528,6 +614,8 @@ class Bridge:
             core.CA_CERT = os.path.abspath(self.opts.ca_cert)
 
     def log(self, msg):
+        if self.quiet:
+            return
         try:
             line = time.strftime("%Y-%m-%d %H:%M:%S") + " " + str(msg) + "\n"
             with self._log_lock:
@@ -646,9 +734,49 @@ class Bridge:
             self._verify_cache = (now, rep)
         return rep
 
+    def compute_auth_state(self):
+        if self.core is not None and hasattr(self.core, "auth_verified_state"):
+            try:
+                st = self.core.auth_verified_state(self.pot_dir, self.config_dir)
+                if isinstance(st, dict):
+                    return {"ok": bool(st.get("ok")), "reason": str(st.get("reason") or "")}
+            except Exception as e:
+                self.log("auth_verified_state failed: %s" % short_err(e))
+        vpath = os.path.join(self.config_dir, "potassium-auth-verified.json")
+        j = read_json(vpath, {})
+        if not isinstance(j, dict) or not j:
+            return {"ok": False, "reason": "auth not verified yet (run the hidden test)"}
+        if j.get("ok") is not True:
+            return {"ok": False, "reason": str(j.get("reason") or "auth not verified")}
+        sha = sha256_file(os.path.join(self.pot_dir, "bin", "Potassium.dll"))
+        if not sha:
+            return {"ok": False, "reason": "bin\\Potassium.dll not found; auth not verified"}
+        if str(j.get("dll_sha") or "").strip().lower() != sha:
+            return {"ok": False, "reason": "bin\\Potassium.dll changed since auth was verified"}
+        return {"ok": True, "reason": "auth verified (%s)" % (j.get("by") or "unknown")}
+
+    def refresh_auth_state(self):
+        st = self.compute_auth_state()
+        with self._lock:
+            self.auth_state = st
+            changed = self._auth_logged is None or self._auth_logged != st["ok"]
+            self._auth_logged = st["ok"]
+        if changed:
+            if st["ok"]:
+                self.log("auth: verified (%s)" % st["reason"])
+            else:
+                self.log("auth: not verified (%s); attach blocked" % st["reason"])
+        return st
+
+    def auth_error_info(self):
+        data = read_json(os.path.join(self.config_dir, "potassium-auth-error.json"), {})
+        return data if isinstance(data, dict) and data else None
+
     def build_status(self):
         now = time.time()
         rep = self.verify_report()
+        auth = self.refresh_auth_state()
+        auth_err = self.auth_error_info()
         watch = read_json(self.watch_file)
         if not isinstance(watch, dict):
             watch = {}
@@ -680,6 +808,8 @@ class Bridge:
                 "inject_count": int(self.cdp_state["inject_count"] or 0),
                 "target_url": self.cdp_state["target_url"],
                 "last_error": self.cdp_state["last_error"],
+                "guard_installed": bool(self.cdp_state.get("guard_installed")),
+                "attach_blocked": int(self.attach_blocked),
                 "core": self.core is not None,
             }
         all_checks = {
@@ -730,6 +860,9 @@ class Bridge:
                 "username": ub.get("username"),
                 "detail": ub.get("detail") or "",
             },
+            "auth_verified": {"ok": bool(auth.get("ok")), "reason": auth.get("reason") or ""},
+            "auth_error": auth_err,
+            "attach_blocked": int(self.attach_blocked),
             "watcher": {
                 "alive": bool(hb_age is not None and hb_age < WATCH_ALIVE_SECONDS),
                 "age": hb_age,
@@ -740,6 +873,7 @@ class Bridge:
                 "latest_ts": watch.get("latest_ts"),
                 "agent_status": watch.get("agent_status"),
                 "agent_summary": watch.get("agent_summary"),
+                "auth_verified": bool(watch.get("auth_verified")),
             },
             "agent": {
                 "status": agent.get("status"),
@@ -873,15 +1007,10 @@ class Bridge:
             self.cdp_connect(target)
             return
         self._ticks += 1
-        if self.presence_every > 0 and self._ticks % self.presence_every == 0:
-            try:
-                res = self.cdp_client.send(
-                    "Runtime.evaluate", {"expression": PRESENCE_JS, "returnByValue": True}, timeout=4.0)
-                present = bool(((res or {}).get("result") or {}).get("value"))
-                if not present:
-                    self.cdp_inject(self.cdp_client, "panel missing")
-            except Exception as e:
-                self.close_cdp("connection lost (%s)" % short_err(e, 100))
+        try:
+            self.cdp_sync(self.cdp_client, inject_missing=True)
+        except Exception as e:
+            self.close_cdp("connection lost (%s)" % short_err(e, 100))
 
     def cdp_connect(self, target):
         source = self.panel_source()
@@ -912,21 +1041,67 @@ class Bridge:
             self._set_cdp_state(last_error=short_err(e))
             self.close_cdp("inject failed (%s)" % short_err(e, 100))
 
+    def _add_document_script(self, cdp, source, timeout=8.0):
+        try:
+            return cdp.send(
+                "Page.addScriptToEvaluateOnNewDocument",
+                {"source": source, "runImmediately": True},
+                timeout=timeout,
+            )
+        except RuntimeError:
+            return cdp.send(
+                "Page.addScriptToEvaluateOnNewDocument", {"source": source}, timeout=timeout)
+
+    def cdp_inject_guard(self, cdp, why="first sight"):
+        try:
+            added = self._add_document_script(cdp, GUARD_JS)
+            res = cdp.send("Runtime.evaluate", {"expression": GUARD_JS, "returnByValue": True}, timeout=8.0)
+        except Exception as e:
+            self._set_cdp_state(last_error=short_err(e))
+            raise
+        err = None
+        if isinstance(res, dict) and res.get("exceptionDetails"):
+            det = res.get("exceptionDetails") or {}
+            ex = det.get("exception") or {}
+            err = str(ex.get("description") or det.get("text") or "guard threw")[:300]
+        with self._lock:
+            self.cdp_state["guard_installed"] = err is None
+            self.cdp_state["guard_at"] = time.time()
+        self.log("cdp: injected auth guard (%s, %d bytes, script=%s)%s" % (
+            why, len(GUARD_JS), (added or {}).get("identifier"), (" error=" + err) if err else ""))
+        return err is None
+
+    def cdp_sync(self, cdp, inject_missing=False):
+        st = self.refresh_auth_state()
+        res = cdp.send(
+            "Runtime.evaluate",
+            {"expression": auth_sync_js(bool(st.get("ok"))), "returnByValue": True},
+            timeout=4.0,
+        )
+        val = ((res or {}).get("result") or {}).get("value")
+        if not isinstance(val, dict):
+            return val
+        blocked = int(val.get("blocked") or 0)
+        if blocked > 0:
+            with self._lock:
+                self.attach_blocked += blocked
+            self.log("blocked attach call x%d (auth not verified)" % blocked)
+        if inject_missing:
+            if val.get("present") is False and self.presence_every > 0 and self._ticks % self.presence_every == 0:
+                self.cdp_inject(cdp, "panel missing")
+            elif val.get("guard") is False:
+                self.cdp_inject_guard(cdp, "guard missing")
+        return val
+
     def cdp_inject(self, cdp, why):
         source = self.panel_source()
         if not source:
             return False
         try:
-            try:
-                added = cdp.send(
-                    "Page.addScriptToEvaluateOnNewDocument",
-                    {"source": source, "runImmediately": True},
-                    timeout=8.0,
-                )
-            except RuntimeError:
-                added = cdp.send(
-                    "Page.addScriptToEvaluateOnNewDocument", {"source": source}, timeout=8.0)
+            self.cdp_inject_guard(cdp, why)
+            added = self._add_document_script(cdp, source)
             res = cdp.send("Runtime.evaluate", {"expression": source, "returnByValue": True}, timeout=8.0)
+            self.cdp_sync(cdp, inject_missing=False)
         except Exception as e:
             self._set_cdp_state(injected=False, last_error=short_err(e))
             raise
@@ -949,7 +1124,7 @@ class Bridge:
         self.cdp_client = None
         self.cdp_target_id = None
         self.cdp_ws_url = None
-        self._set_cdp_state(connected=False, injected=False)
+        self._set_cdp_state(connected=False, injected=False, guard_installed=False)
         if c is not None:
             try:
                 c.close()

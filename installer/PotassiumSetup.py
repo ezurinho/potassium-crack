@@ -742,6 +742,28 @@ def verify_potassium(paths, pot_dir):
         core.file_version = old_fv
 
 
+def keep_auth_state(paths, pot_dir, repair=False):
+    """Fresh install never verifies auth. Repair keeps a verified file only while bin\\Potassium.dll matches."""
+    vpath = core.auth_verified_path(paths.config)
+    raw = core.read_json(vpath, {}) if os.path.isfile(vpath) else {}
+    raw = raw if isinstance(raw, dict) else {}
+    if repair:
+        if raw.get("ok") is True:
+            st = core.auth_verified_state(pot_dir, paths.config)
+            if st.get("ok"):
+                return {"ok": True, "kept": True, "detail": "auth verified kept (bin\\Potassium.dll matches)"}
+            core.clear_auth_verified(pot_dir, paths.config,
+                                     reason=st.get("reason") or "bin\\Potassium.dll changed", by="installer")
+            return {"ok": True, "kept": False,
+                    "detail": "auth verified cleared: " + (st.get("reason") or "dll changed")}
+        return {"ok": True, "kept": False, "detail": "auth not verified"}
+    if raw.get("ok") is True:
+        core.clear_auth_verified(pot_dir, paths.config,
+                                 reason="installer: run the hidden test first", by="installer")
+        return {"ok": True, "kept": False, "detail": "auth not verified yet (run the hidden test first)"}
+    return {"ok": True, "kept": False, "detail": "auth not verified yet"}
+
+
 def webview2_policy_state(paths):
     j = core.read_json(os.path.join(paths.config, WEBVIEW2_POLICY_BACKUP), {})
     return j if isinstance(j, dict) else {}
@@ -1061,6 +1083,7 @@ def simulate_watcher(paths, pot_dir):
         "latest_ts": None,
         "agent_status": status,
         "agent_summary": summary,
+        "auth_verified": bool(core.auth_verified_state(pot_dir, paths.config).get("ok")),
     }
     core.write_json_atomic(paths.watch_file, data, indent=2)
     agent = {
@@ -1252,6 +1275,12 @@ def install(paths, logf):
         step("runtime", False, "copy failed: %s" % e)
 
     try:
+        av = keep_auth_state(paths, pot_dir, repair=False)
+        logf("auth state: " + av["detail"])
+    except Exception as e:
+        logf("auth state failed: %s" % e)
+
+    try:
         wp = set_webview2_policy(paths, True)
         step("webview2", wp["ok"], wp["detail"])
     except Exception as e:
@@ -1387,6 +1416,12 @@ def repair(paths, logf, close=False, tool="Installer-Potassium"):
         step("runtime", rt["ok"], rt["detail"])
     except Exception as e:
         step("runtime", False, "copy failed: %s" % e)
+
+    try:
+        av = keep_auth_state(paths, paths.pot_dir, repair=True)
+        logf("auth state: " + av["detail"])
+    except Exception as e:
+        logf("auth state failed: %s" % e)
 
     try:
         wp = set_webview2_policy(paths, True)

@@ -10,6 +10,7 @@ agent report for the Crack panel.
 import ctypes
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -58,6 +59,97 @@ def _repair_path():
 
 def _update_check_path():
     return _config_file("potassium-update-check.json")
+
+
+def _wss_log_path():
+    env = os.environ.get("POTASSIUM_WSS_LOG")
+    if env:
+        return env
+    base = os.path.dirname(os.path.abspath(core.CONFIG_DIR))
+    cands = [
+        os.path.join(base, "Crack", "wss.log"),
+        os.path.join(base, "wss", "wss.log"),
+    ]
+    try:
+        cd = core.crack_dir()
+        if cd:
+            cands.append(os.path.join(cd, "wss.log"))
+    except Exception:
+        pass
+    for c in cands:
+        if os.path.isfile(c):
+            return c
+    return cands[0]
+
+
+WSS_ERROR_RE = re.compile(r"error_code=(\d+)")
+
+
+def _apply_wss_line(line, pot_dir, state, now):
+    if "auth ok" in line:
+        data = core.set_auth_verified(pot_dir, core.CONFIG_DIR, by="live", reason="wss handshake ok")
+        core.clear_auth_error(core.CONFIG_DIR)
+        state["auth_verified"] = bool(data.get("ok"))
+        state["wss_last_err"] = None
+        log("wss auth ok: attach verified (dll sha %s)" % (str(data.get("dll_sha") or "")[:12] or "missing"))
+        return "ok"
+    m = WSS_ERROR_RE.search(line)
+    if m:
+        try:
+            code = int(m.group(1))
+        except Exception:
+            code = 7
+        prev = state.get("wss_last_err") or {}
+        if isinstance(prev, dict) and prev.get("code") == code and now - float(prev.get("ts") or 0) < 5:
+            return "error"
+        text = core.AUTH_ERROR_TEXT.get(code, "Unknown error")
+        core.set_auth_error(core.CONFIG_DIR, code, text)
+        core.clear_auth_verified(pot_dir, core.CONFIG_DIR, reason="auth error code %d" % code, by="watcher")
+        state["auth_verified"] = False
+        state["wss_last_err"] = {"code": code, "ts": now}
+        log("AUTH ERROR code=%d: attach disabled" % code)
+        return "error"
+    return ""
+
+
+def watch_wss_log(state, pot_dir=None):
+    """Read new wss.log lines and update the auth verified / auth error files."""
+    pot_dir = pot_dir or state.get("pot_dir") or core.POT_DIR
+    path = _wss_log_path()
+    try:
+        st = os.stat(path)
+    except OSError:
+        state["wss_log_path"] = path
+        state["wss_log_offset"] = 0
+        state["auth_verified"] = bool(core.auth_verified_state(pot_dir, core.CONFIG_DIR).get("ok"))
+        return state
+    offset = int(state.get("wss_log_offset") or 0)
+    if state.get("wss_log_path") != path or st.st_size < offset:
+        offset = 0
+        if st.st_size > 262144:
+            offset = st.st_size - 65536
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            chunk = f.read()
+    except Exception:
+        return state
+    changed = False
+    if chunk:
+        raw_lines = chunk.split(b"\n")
+        partial = raw_lines.pop()
+        consumed = len(chunk) - len(partial)
+        now = time.time()
+        for raw in raw_lines:
+            if _apply_wss_line(raw.decode("utf-8", "replace"), pot_dir, state, now):
+                changed = True
+        offset += consumed
+        state["wss_log_path"] = path
+        state["wss_log_offset"] = offset
+    state["auth_verified"] = bool(core.auth_verified_state(pot_dir, core.CONFIG_DIR).get("ok"))
+    if changed:
+        save_state(state)
+    return state
 
 
 def log(msg):
@@ -227,6 +319,7 @@ def process_once(pot_dir, state, report=None):
         "self_updated": report.get("self_updated") or [],
         "live_match": [r for r, i in (report.get("files") or {}).items()
                        if isinstance(i, dict) and i.get("live_match")],
+        "auth_verified": bool(core.auth_verified_state(pot_dir, core.CONFIG_DIR).get("ok")),
         "ts": time.time(),
     })
     save_state(state)
@@ -257,6 +350,7 @@ def _write_heartbeat(pot_dir, state):
             "latest_ts": state.get("latest_ts"),
             "agent_status": state.get("agent_status"),
             "agent_summary": state.get("agent_summary"),
+            "auth_verified": bool(state.get("auth_verified")),
         }
         core.write_json_atomic(core.WATCH_FILE, data, indent=2)
     except Exception:
@@ -353,6 +447,13 @@ def restore_original(pot_dir):
     except Exception as e:
         out["ok"] = False
         out["steps"].append("files: %s" % e)
+    try:
+        core.clear_auth_verified(pot_dir, core.CONFIG_DIR, reason="crack restored", by="watcher")
+        core.clear_auth_error(core.CONFIG_DIR)
+        out["steps"].append("auth: attach blocked (crack restored)")
+    except Exception as e:
+        out["ok"] = False
+        out["steps"].append("auth: %s" % e)
     return out
 
 
@@ -697,6 +798,10 @@ AGENT_STEPS = {
         "Click Run agent now to restart the local server with the current version.",
         "If it comes back, close Potassium, run Arreglar-Potassium.exe and open Potassium again.",
     ],
+    "auth_error": [
+        "Attach is disabled until the WSS handshake is verified again.",
+        "Close Potassium, run the hidden Roblox test, then open Potassium.",
+    ],
 }
 
 
@@ -917,6 +1022,17 @@ def _agent_fix_refresh_hashes(obs):
     return {"ok": False, "detail": "could not write hashes.json"}
 
 
+def _agent_fix_disable_attach(obs):
+    err = obs.get("auth_error") or core.auth_error(core.CONFIG_DIR) or {}
+    code = err.get("code") if isinstance(err, dict) else None
+    reason = "auth error code %s" % code if code is not None else "auth not verified"
+    core.clear_auth_verified(obs.get("pot_dir"), core.CONFIG_DIR, reason=reason, by="agent")
+    st = core.auth_verified_state(obs.get("pot_dir"), core.CONFIG_DIR)
+    if st.get("ok"):
+        return {"ok": False, "detail": "could not disable attach"}
+    return {"ok": True, "detail": "attach disabled (%s)" % reason}
+
+
 AGENT_FIXES = {
     "app_updated": {"refresh_hashes": _agent_fix_refresh_hashes},
     "files_missing": {"restore_backup": _agent_fix_files_restore},
@@ -925,6 +1041,7 @@ AGENT_FIXES = {
     "ca_missing": {"trust_ca": _agent_fix_ca_trust, "trust_ca_user": _agent_fix_ca_trust_user},
     "server_down": {"start_server": _agent_fix_server_start, "restart_server": _agent_fix_server_restart},
     "server_version_mismatch": {"restart_server": _agent_fix_server_restart},
+    "auth_error": {"disable_attach": _agent_fix_disable_attach},
 }
 
 
@@ -938,9 +1055,12 @@ def agent_tick(state, force=False, report=None):
     report = report or core.verify(pot_dir=pot_dir)
     auto_repair = core.load_settings().get("crack.auto_repair") is not False
     allow_fix = auto_repair or force
+    auth_err = core.auth_error(core.CONFIG_DIR)
+    auth_state = core.auth_verified_state(pot_dir, core.CONFIG_DIR)
     obs = {"now": now, "pot_dir": pot_dir, "report": report, "hosts": report["hosts"], "ca": report["ca"],
            "server": report["server"], "missing": report["missing"], "hash_bad": report["hash_bad"],
-           "self_updated": report.get("self_updated") or []}
+           "self_updated": report.get("self_updated") or [],
+           "auth_error": auth_err, "auth_verified": bool(auth_state.get("ok"))}
     cases = []
     fixed = []
 
@@ -1025,6 +1145,23 @@ def agent_tick(state, force=False, report=None):
         run_case("server_version_mismatch", "Local auth server", True, AGENT_FIXES["server_version_mismatch"],
                  "the server is running an older version")
 
+    if auth_err:
+        code = auth_err.get("code")
+        text = auth_err.get("text") or (core.AUTH_ERROR_TEXT.get(code, "Unknown error")
+                                        if isinstance(code, int) else "Unknown error")
+        if obs["auth_verified"]:
+            res = _agent_fix_disable_attach(obs)
+            ok, detail = _agent_apply(mem, "auth_error", "disable_attach", res, ["disable_attach"], now)
+            obs["auth_verified"] = False
+            if ok:
+                fixed.append(("auth_error", "disable_attach", detail))
+                add_case("auth_error", "Auth handshake", detail, "disable_attach", "fixed")
+            else:
+                add_case("auth_error", "Auth handshake", detail, "disable_attach", "warn")
+        else:
+            add_case("auth_error", "Auth handshake",
+                     "attach disabled (auth error code %s: %s)" % (code, text), "disable_attach", "warn")
+
     final = core.verify(pot_dir=pot_dir) if fixed else report
     manuals = [c for c in cases if c["state"] == "manual"]
     warns = [c for c in cases if c["state"] == "warn"]
@@ -1074,6 +1211,7 @@ def agent_tick(state, force=False, report=None):
     state["agent_status"] = status
     state["agent_summary"] = summary
     state["agent_ts"] = now
+    state["auth_verified"] = bool(core.auth_verified_state(pot_dir, core.CONFIG_DIR).get("ok"))
     save_state(state)
     return state
 
@@ -1117,6 +1255,7 @@ def main():
         state["update_check"] = 0
     if once:
         state = process_once(pot_dir, state)
+        state = watch_wss_log(state, pot_dir)
         state = self_update(state)
         state = agent_tick(state, force=True)
         _write_heartbeat(pot_dir, state)
@@ -1144,6 +1283,7 @@ def main():
                 state["live_hashes_check"] = time.time()
             report = core.verify(pot_dir=pot_dir)
             state = process_once(pot_dir, state, report=report)
+            state = watch_wss_log(state, pot_dir)
             if requested or core.load_settings().get("crack.auto_update") is not False:
                 state = self_update(state)
             state = agent_tick(state, force=False, report=report)

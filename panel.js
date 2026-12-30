@@ -29,6 +29,8 @@
     ".pc-body{padding:12px 16px 16px;overflow:auto;display:flex;flex-direction:column;gap:10px}",
     ".pc-down{padding:7px 10px;border-radius:8px;border:1px solid rgba(245,158,11,.35);background:rgba(245,158,11,.08);color:var(--warn,#f59e0b);font-size:12px}",
     ".pc-down[hidden]{display:none}",
+    ".pc-warn{padding:7px 10px;border-radius:8px;border:1px solid rgba(245,158,11,.35);background:rgba(245,158,11,.08);color:var(--warn,#f59e0b);font-size:12px}",
+    ".pc-warn[hidden]{display:none}",
     ".pc-sec{font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--text-muted,#9aa3b2);margin-top:2px}",
     ".pc-grid{display:grid;grid-template-columns:88px 1fr;gap:6px 12px;font-size:12px}",
     ".pc-k{color:var(--text-muted,#9aa3b2)}",
@@ -117,8 +119,10 @@
       '</div>' +
       '<div class="pc-body">' +
         '<div class="pc-down" data-pc="down" role="alert" hidden>Crack helper is not running.</div>' +
+        '<div class="pc-warn" data-pc="auth-warn" role="alert" hidden>Auth not verified: attach is blocked so Roblox never gets an Authentication Error. Run the hidden test first.</div>' +
         '<div class="pc-sec">Status</div>' +
         '<div class="pc-grid">' +
+          '<div class="pc-k">Auth</div><div class="pc-v" data-pc="v-auth">\u2026</div>' +
           '<div class="pc-k">Auto-patch</div><div class="pc-v" data-pc="v-watch">\u2026</div>' +
           '<div class="pc-k">Server</div><div class="pc-v" data-pc="v-server">\u2026</div>' +
           '<div class="pc-k">Hosts</div><div class="pc-v" data-pc="v-hosts">\u2026</div>' +
@@ -181,6 +185,15 @@
 
   function renderStatus(st) {
     S.status = st;
+    var av = st.auth_verified || {};
+    var aw = el("auth-warn");
+    if (av.ok) {
+      setText("v-auth", "Verified", "pc-ok");
+      if (aw) aw.hidden = true;
+    } else {
+      setText("v-auth", "Not verified \u2014 attach blocked", "pc-bad");
+      if (aw) aw.hidden = false;
+    }
     var w = st.watcher || {};
     if (w.ts) {
       var wAge = w.age != null ? w.age : Math.max(0, Date.now() / 1000 - Number(w.ts));
@@ -228,6 +241,9 @@
       for (i = 0; i < btns.length; i++) btns[i].disabled = down || S.busy;
     }
     if (down) {
+      setText("v-auth", "unknown", "");
+      var aw = el("auth-warn");
+      if (aw) aw.hidden = true;
       setText("v-watch", "unknown", "");
       setText("v-server", "unknown", "");
       setText("v-hosts", "unknown", "");

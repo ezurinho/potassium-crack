@@ -53,7 +53,7 @@ def test_compile_and_imports():
             py_compile.compile(path, cfile=cfile, doraise=True)
             check(os.path.isfile(cfile), "compiled " + os.path.basename(path))
     mod = load_module("build_potassium", BUILD_SCRIPT)
-    check(mod.VERSION == "0.2.0", "build version 0.2.0")
+    check(mod.VERSION == "0.2.1", "build version 0.2.1")
     check(mod.STEPS == ("autopatch", "installer", "fix", "patcher", "all", "hashes"), "build steps")
     check(mod.EXE_NAMES == {
         "autopatch": "PotassiumAutoPatch.exe",
@@ -100,7 +100,7 @@ def test_release_generator():
         os.makedirs(root)
         os.makedirs(out)
         exes = ["PotassiumAutoPatch.exe", "Installer-Potassium.exe", "Arreglar-Potassium.exe", "PotassiumPatcherCLI.exe"]
-        hashes = {"version": "0.2.0", "files": {}}
+        hashes = {"version": "0.2.1", "files": {}}
         for i, name in enumerate(exes):
             data = ("fake exe " + name + " " + str(i)).encode()
             p = os.path.join(out, name)
@@ -124,7 +124,7 @@ def test_release_generator():
         check(os.path.isfile(vp), "version.json written")
         with open(vp, encoding="utf-8") as f:
             ver = json.load(f)
-        check(ver["version"] == "0.2.0" and ver["notes"] == "notes_v0.2.0.md", "version 0.2.0")
+        check(ver["version"] == "0.2.1" and ver["notes"] == "notes_v0.2.1.md", "version 0.2.1")
         expected = exes + ["potassium_core.py", "potassium_autopatch.py", "authsrv.py", "crack_ui.js",
                            "panel_bridge.py", "panel.js"]
         check(sorted(ver["files"].keys()) == sorted(expected), "version files: " + str(list(ver["files"])))
@@ -137,14 +137,15 @@ def test_release_generator():
             check(e["sha256"] == hashlib.sha256(data).hexdigest(), "sha256 " + name)
             check(e["size"] == len(data), "size " + name)
             check(e["url"] == "https://github.com/ezurinho/potassium-crack/releases/latest/download/" + name, "url " + name)
-        np = os.path.join(root, "notes_v0.2.0.md")
+        np = os.path.join(root, "notes_v0.2.1.md")
         check(os.path.isfile(np), "notes written")
         with open(np, encoding="utf-8") as f:
             notes = f.read()
-        for marker in ("v0.2.0", "Potassium", "Local auth server", "No sign in", "No VPN", "Watcher + Crack Agent",
-                       "Crack panel", "In-app panel", "Self-update hashes"):
+        for marker in ("v0.2.1", "Potassium", "Local auth server", "No sign in", "No VPN", "Watcher + Crack Agent",
+                       "Crack panel", "In-app panel", "Self-update hashes", "Auth safety guard",
+                       "potassium-auth-verified.json", "attach"):
             check(marker in notes, "notes marker: " + marker)
-        for name in exes + sources + ["version.json", "notes_v0.2.0.md"]:
+        for name in exes + sources + ["version.json", "notes_v0.2.1.md"]:
             check(os.path.isfile(os.path.join(root, "dist", name)), "dist has " + name)
         with open(os.path.join(root, "dist", "Installer-Potassium.exe"), "rb") as f:
             check(f.read() == b"fake exe Installer-Potassium.exe 1", "exe copied from hashes path")

@@ -373,7 +373,7 @@ def remove_crack_folder():
             if (name.startswith("potassium-crack-") or name.startswith("potassium-authsrv.")
                     or name.startswith("potassium-panel") or name.startswith("potassium-webview2")
                     or name.startswith("potassium-diagnose") or name.startswith("potassium-update-check")
-                    or name.startswith("potassium-live-hashes")):
+                    or name.startswith("potassium-live-hashes") or name.startswith("potassium-auth-")):
                 try:
                     os.remove(os.path.join(cfg, name))
                     removed.append("Config/" + name)

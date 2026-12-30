@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Write the release files for Potassium Crack from build_hashes.json.
 
-- version.json: version 0.2.0, files with sha256/size/url for GitHub releases.
-- notes_v0.2.0.md: short English release notes.
+- version.json: version 0.2.1, files with sha256/size/url for GitHub releases.
+- notes_v0.2.1.md: short English release notes.
 - dist\\: copy the exes and sources.
 
-Usage: python make_release_files.py [--hashes PATH] [--root DIR] [--version 0.2.0]
+Usage: python make_release_files.py [--hashes PATH] [--root DIR] [--version 0.2.1]
 """
 import argparse
 import hashlib
@@ -15,7 +15,7 @@ import shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 REPO_URL = "https://github.com/ezurinho/potassium-crack"
 DOWNLOAD_URL = REPO_URL + "/releases/latest/download/"
 EXES = ["PotassiumAutoPatch.exe", "Installer-Potassium.exe", "Arreglar-Potassium.exe", "PotassiumPatcherCLI.exe"]
@@ -59,7 +59,17 @@ def build_notes(version=VERSION):
 
 Local auth server for Potassium 2.7.x on Windows. No sign in, no VPN, no real account.
 
-## What is new
+## What is new in v0.2.1
+
+- **Auth safety guard**: the app only lets Potassium attach when the WSS auth handshake is verified on the current `bin\\Potassium.dll`. Until then the in-app helper blocks the `attach` call, so Roblox never gets the Authentication Error dialog and never crashes from a failed auth.
+- **Verified state file**: `Config\\potassium-auth-verified.json` stores `ok`, `ts`, `dll_sha` and `by`. A missing file or a different `bin\\Potassium.dll` sha means "not verified".
+- **WSS log watcher**: the watcher reads new `wss.log` lines. `auth ok` marks the handshake verified and removes the error file. An error line with `error_code=` writes `Config\\potassium-auth-error.json`, clears the verified state and logs `AUTH ERROR code=N: attach disabled`.
+- **Clean WSS error path**: every handshake error sends the encrypted error envelope when a session key exists (plaintext fallback only for step 1/2) and closes with code 1000.
+- **Panel Auth row**: the in-app panel shows Auth: Verified or Not verified — attach blocked, plus a warning banner that tells you to run the hidden test first.
+- **Installer**: a fresh install never verifies auth. Repair keeps a verified file only while `bin\\Potassium.dll` still matches.
+- **Agent case**: `auth_error` -> `disable_attach` keeps attach disabled. It never loops and never re-enables attach.
+
+## Base features
 
 - **Local auth server**: HTTPS API and WSS auth on 127.0.0.1:443, split by server name.
 - **No sign in**: a local session (user.bin) and a local certificate skip the login screen.
@@ -77,16 +87,16 @@ Local auth server for Potassium 2.7.x on Windows. No sign in, no VPN, no real ac
 |---|---|
 | Installer-Potassium.exe | Fresh PC install and Repair button: copies the crack, backs up files, sets hosts, certificate, user.bin, server, watcher and the in-app panel. |
 | PotassiumPatcherCLI.exe | Console patcher for an existing Potassium folder (--dir, --status, --uninstall). |
-| PotassiumAutoPatch.exe | Hidden watcher and Crack Agent. |
+| PotassiumAutoPatch.exe | Hidden watcher, Crack Agent and WSS auth log watcher. |
 | potassium_core.py, potassium_autopatch.py, authsrv.py | Sources. |
-| panel_bridge.py, panel.js | Hidden in-app panel helper and panel script. |
+| panel_bridge.py, panel.js | Hidden in-app panel helper, attach guard and panel script. |
 
 Arreglar-Potassium.exe is still included as a fallback repair app.
 
 ## Notes
 
-- Built for Potassium 2.7.x (UI 1.8.1). If Potassium updates its own files, the crack accepts and records the live hashes.
-- Uninstall removes the hosts block, the certificate, the in-app panel helper, the WebView2 debug policy and the PotassiumAutoPatch task. Potassium files are not changed.
+- Built for Potassium 2.7.x (UI 1.8.1). If Potassium updates its own files, the crack accepts and records the live hashes. A new `bin\\Potassium.dll` sha invalidates the auth verification until the hidden test passes again.
+- Uninstall removes the hosts block, the certificate, the in-app panel helper, the WebView2 debug policy, the PotassiumAutoPatch task and the auth state files. Potassium files are not changed.
 """ % version
 
 

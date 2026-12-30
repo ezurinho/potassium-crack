@@ -659,11 +659,56 @@ def test_panel_policy_sandbox():
         sb.close()
 
 
+def test_installer_auth_state():
+    sb = Sandbox()
+    try:
+        vpath = core.auth_verified_path(sb.paths.config)
+        with NoSystemCalls():
+            r1 = setup.run_install(sandbox=sb.root, pot_dir=sb.pot, logf=lambda m: None)
+        check(r1["ok"], "fresh install ok")
+        check(not os.path.exists(vpath), "fresh install leaves auth_verified missing")
+        check(not core.auth_verified_state(sb.pot, sb.paths.config)["ok"], "fresh install not verified")
+        core.set_auth_verified(sb.pot, sb.paths.config, by="test")
+        check(core.auth_verified_state(sb.pot, sb.paths.config)["ok"], "verified before repair")
+        lines = []
+        with NoSystemCalls():
+            r2 = setup.run_repair(sandbox=sb.root, pot_dir=sb.pot, logf=lines.append)
+        check(r2["ok"], "repair ok: " + "\n".join(lines))
+        st = core.auth_verified_state(sb.pot, sb.paths.config)
+        check(st["ok"] and st.get("by") == "test", "repair keeps verified when dll sha matches: " + str(st))
+        check("auth verified kept" in "\n".join(lines), "repair logs auth kept")
+        sb.write(core.rel_path(sb.pot, "bin/Potassium.dll"), b"new dll after update")
+        lines2 = []
+        with NoSystemCalls():
+            r3 = setup.run_repair(sandbox=sb.root, pot_dir=sb.pot, logf=lines2.append)
+        check(r3["ok"], "repair after dll change ok: " + "\n".join(lines2))
+        st2 = core.auth_verified_state(sb.pot, sb.paths.config)
+        check(not st2["ok"] and "changed" in st2["reason"], "repair clears verified after dll change: " + str(st2))
+        check("auth verified cleared" in "\n".join(lines2), "repair logs auth cleared")
+        core.set_auth_verified(sb.pot, sb.paths.config, by="test")
+        check(core.auth_verified_state(sb.pot, sb.paths.config)["ok"], "re-verified")
+        lines3 = []
+        with NoSystemCalls():
+            r4 = setup.run_install(sandbox=sb.root, pot_dir=sb.pot, logf=lines3.append)
+        check(r4["ok"], "reinstall ok: " + "\n".join(lines3))
+        st3 = core.auth_verified_state(sb.pot, sb.paths.config)
+        check(not st3["ok"] and "hidden test" in st3["reason"], "fresh install does not keep verified: " + str(st3))
+        with open(vpath, encoding="utf-8") as f:
+            raw = json.load(f)
+        check(raw["ok"] is False and raw["by"] == "installer", "installer wrote ok=false")
+        os.remove(vpath)
+        r5 = setup.keep_auth_state(sb.paths, sb.pot, repair=False)
+        check(r5["ok"] and not os.path.exists(vpath), "keep_auth_state fresh leaves missing")
+    finally:
+        sb.close()
+
+
 TESTS = [
     ("hosts_text_single", test_hosts_text_single),
     ("fresh_install", test_fresh_install),
     ("rerun_idempotent", test_rerun_idempotent),
     ("panel_policy_sandbox", test_panel_policy_sandbox),
+    ("installer_auth_state", test_installer_auth_state),
     ("fix_repairs_sandbox", test_fix_repairs_broken_sandbox),
     ("repair_broken_sandbox", test_installer_repair_broken_sandbox),
     ("repair_version_guard", test_installer_repair_version_guard),
