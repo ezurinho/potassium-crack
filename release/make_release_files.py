@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Write the release files for Potassium Crack from build_hashes.json.
 
-- version.json: version 0.2.2, files with sha256/size/url for GitHub releases.
+- version.json: version 0.2.3, files with sha256/size/url for GitHub releases.
 - notes_v0.2.2.md: short English release notes.
 - dist\\: copy the exes and sources.
 
-Usage: python make_release_files.py [--hashes PATH] [--root DIR] [--version 0.2.2]
+Usage: python make_release_files.py [--hashes PATH] [--root DIR] [--version 0.2.3]
 """
 import argparse
 import hashlib
@@ -15,7 +15,7 @@ import shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 REPO_URL = "https://github.com/ezurinho/potassium-crack"
 DOWNLOAD_URL = REPO_URL + "/releases/latest/download/"
 EXES = ["PotassiumAutoPatch.exe", "Installer-Potassium.exe", "Arreglar-Potassium.exe", "PotassiumPatcherCLI.exe"]
@@ -59,16 +59,18 @@ def build_notes(version=VERSION):
 
 Local auth server for Potassium 2.7.x on Windows. No sign in, no VPN, no real account.
 
-## What is new in v0.2.2
+## What is new in v0.2.3
 
-- **EC P-256 CA certificate**: `ca.crt` is now an ECDSA P-256 root CA. Its PEM is 664 bytes, so it fits in the 969-byte root CA slot that the live 2.7.6 executor DLL builds in memory. `server.crt` and `server.key` are RSA 2048 and signed by this CA, with the same 5 names.
-- **Embedded CA patch finding**: the executor DLL decrypts a 969-byte WE1 root CA PEM into a private heap block at init. The hidden test overwrites that block with our 664-byte EC CA PEM plus newline padding before the token is sent. TLS, the WebSocket upgrade and the token are now accepted (`wss.log`: `auth_header=present mode=raw token_len=215`).
+- **Lighter watcher**: process checks use one cached Toolhelp snapshot instead of spawning `tasklist` every few seconds. `pid_name()` and the watcher process checks read the cached snapshot.
+- **Cached file hashes**: `verify()` keeps each file sha256 and version by path + size + mtime, so the big Potassium files are only re-hashed when they change (before: every loop).
+- **Longer sleeps**: the watcher loop sleeps 10 s (was 5 s) and the agent check runs every 30 s (was 5 s).
+
+## Kept from v0.2.2
+
+- **EC P-256 CA certificate**: `ca.crt` is an ECDSA P-256 root CA. `server.crt` and `server.key` are RSA 2048 and signed by it.
 - **CA trusted in CurrentUser + LocalMachine Root**: install and repair trust `ca.crt` in both Root stores, and uninstall removes it from both.
-- **Silent certificate helper**: `certstore.py` adds, finds and removes the CA in CurrentUser Root and LocalMachine Root with CryptoAPI (`--machine` for LocalMachine). No certutil window.
-- **Install and Repair**: add the CA to both stores. If the tool is not admin, the machine Root step logs `machine Root: not admin` and the rest of the install still runs.
-- **Diagnose and panel**: show CurrentUser Root and LocalMachine Root state. The certificate is ok only when both stores have the CA, with the hint `CA not trusted in LocalMachine Root (run Repair as admin)` when machine Root is missing.
-- **Uninstall**: removes the CA from CurrentUser Root and LocalMachine Root. A not-admin machine error is reported, not fatal.
-- **Auth safety guard unchanged**: attach still waits for the verified WSS handshake on the current `bin\\Potassium.dll`. The 2.7.6 handshake is not done yet: after the token, the DLL does not answer the step 1 challenge, so attach stays blocked.
+- **Silent certificate helper**: `certstore.py` adds, finds and removes the CA in CurrentUser Root and LocalMachine Root with CryptoAPI. No certutil window.
+- **Auth safety guard unchanged**: attach still waits for the verified WSS handshake on the current `bin\Potassium.dll`. The 2.7.6 handshake is not done yet: after the token, the DLL does not answer the step 1 challenge, so attach stays blocked.
 
 ## Base features
 

@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-CRACK_VERSION = "0.2.2"
+CRACK_VERSION = "0.2.3"
 REPO_URL = "https://github.com/ezurinho/potassium-crack"
 UPDATE_MANIFEST = os.environ.get("POTASSIUM_UPDATE_URL", REPO_URL + "/releases/latest/download/version.json")
 
@@ -91,6 +91,98 @@ REQUIRED_FILES = (
 
 
 # --------------------------------------------------------------------------- basics
+
+
+_PROC_CACHE = {"ts": 0.0, "procs": None}
+PROC_SNAPSHOT_TTL = 1.0
+_FILE_CHECK_CACHE = {}
+
+
+def _snapshot_procs(max_age=None):
+    """Cached Toolhelp snapshot {pid: (lower_name, ppid)}. Never spawns a process."""
+    import ctypes
+    import ctypes.wintypes as wt
+    if max_age is None:
+        max_age = PROC_SNAPSHOT_TTL
+    now = time.time()
+    cached = _PROC_CACHE.get("procs")
+    if cached is not None and now - float(_PROC_CACHE.get("ts") or 0) < max_age:
+        return cached
+    try:
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wt.DWORD), ("cntUsage", wt.DWORD), ("th32ProcessID", wt.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wt.DWORD), ("cntThreads", wt.DWORD),
+                ("th32ParentProcessID", wt.DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", wt.DWORD),
+                ("szExeFile", wt.WCHAR * 260),
+            ]
+        k32 = ctypes.windll.kernel32
+        k32.CreateToolhelp32Snapshot.restype = wt.HANDLE
+        k32.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
+        k32.Process32FirstW.restype = wt.BOOL
+        k32.Process32FirstW.argtypes = [wt.HANDLE, ctypes.c_void_p]
+        k32.Process32NextW.restype = wt.BOOL
+        k32.Process32NextW.argtypes = [wt.HANDLE, ctypes.c_void_p]
+        k32.CloseHandle.restype = wt.BOOL
+        k32.CloseHandle.argtypes = [wt.HANDLE]
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)
+        if not snap or int(snap) == ctypes.c_void_p(-1).value:
+            return None
+        out = {}
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            if not k32.Process32FirstW(snap, ctypes.byref(entry)):
+                return None
+            while True:
+                out[int(entry.th32ProcessID)] = (entry.szExeFile.lower(), int(entry.th32ParentProcessID))
+                if not k32.Process32NextW(snap, ctypes.byref(entry)):
+                    break
+        finally:
+            k32.CloseHandle(snap)
+        _PROC_CACHE["ts"] = now
+        _PROC_CACHE["procs"] = out
+        return out
+    except Exception:
+        return None
+
+
+def list_process_names():
+    """Lower-case names of running processes from the cached Toolhelp snapshot."""
+    snap = _snapshot_procs()
+    if not snap:
+        return set()
+    return {name for name, _ppid in snap.values()}
+
+
+def find_process_pids(name):
+    """Running PIDs for name from the cached Toolhelp snapshot."""
+    snap = _snapshot_procs()
+    if not snap:
+        return []
+    low = name.lower()
+    return [pid for pid, (pname, _ppid) in snap.items() if pname == low]
+
+
+def _cached_file_check(path):
+    """(size, sha256, version) cached by path + size + mtime. Re-hashes only when the file changes."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+    hit = _FILE_CHECK_CACHE.get(key)
+    if hit is not None:
+        return hit
+    try:
+        data = open(path, "rb").read()
+    except Exception:
+        return None
+    info = (len(data), sha256(data), file_version(path))
+    if len(_FILE_CHECK_CACHE) > 64:
+        _FILE_CHECK_CACHE.clear()
+    _FILE_CHECK_CACHE[key] = info
+    return info
 
 
 def sha256(data):
@@ -977,6 +1069,15 @@ def pid_name(pid):
     if os.name != "nt":
         return ""
     try:
+        snap = _snapshot_procs()
+        if snap:
+            got = snap.get(int(pid))
+            if got:
+                return got[0]
+            return ""
+    except Exception:
+        pass
+    try:
         r = subprocess.run(["tasklist", "/FI", "PID eq %d" % int(pid), "/FO", "CSV", "/NH"],
                            capture_output=True, text=True, creationflags=NO_WINDOW, timeout=20)
         lines = (r.stdout or "").strip().splitlines()
@@ -1123,13 +1224,11 @@ def verify(pot_dir=None, hosts_path=None, cert_path=None, check_server=True, pid
         if exp:
             info["expected"] = exp["sha256"]
         if info["exists"]:
-            try:
-                data = open(p, "rb").read()
-                info["size"] = len(data)
-                info["sha256"] = sha256(data)
-            except Exception as e:
-                info["error"] = str(e)
-            info["version"] = file_version(p)
+            chk = _cached_file_check(p)
+            if chk is None:
+                info["error"] = "cannot read"
+            else:
+                info["size"], info["sha256"], info["version"] = chk
             if exp and info["sha256"]:
                 accepted = set(exp.get("accepted") or ()) | {exp["sha256"]}
                 info["live_match"] = info["sha256"] in live_ok.get(rel, set())

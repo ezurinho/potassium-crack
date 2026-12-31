@@ -28,8 +28,8 @@ UPDATE_MANIFEST = os.environ.get("POTASSIUM_UPDATE_URL", core.UPDATE_MANIFEST)
 UPDATE_EVERY = 3600
 UPDATE_FILES = ("potassium_core.py", "potassium_autopatch.py", "authsrv.py", "PotassiumAutoPatch.exe",
                 "panel_bridge.py", "panel.js")
-POLL_SECONDS = 5
-AGENT_EVERY = 5
+POLL_SECONDS = 10
+AGENT_EVERY = 30
 AGENT_CHECKS = 6
 TASK_NAME = "PotassiumAutoPatch"
 LIVE_HASHES_EVERY = 1800

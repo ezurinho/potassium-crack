@@ -1212,9 +1212,9 @@ def test_ui_docs():
     for name in ap.UPDATE_FILES:
         check(name in v["files"], "version.json lists " + name)
         check("sha256" in v["files"][name] and "url" in v["files"][name], "version.json entry shape " + name)
-    with open(os.path.join(HERE, "notes_v0.2.2.md"), encoding="utf-8") as f:
+    with open(os.path.join(HERE, "notes_v0.2.3.md"), encoding="utf-8") as f:
         notes = f.read()
-    for marker in ("v0.2.2", "Potassium", "CurrentUser", "LocalMachine", "Root", "uninstall",
+    for marker in ("v0.2.3", "Potassium", "CurrentUser", "LocalMachine", "Root", "uninstall",
                    "Auth safety guard", "handshake", "In-app panel", "Self-update hashes"):
         check(marker in notes, "notes marker: " + marker)
     with open(os.path.join(HERE, "README.md"), encoding="utf-8") as f:
@@ -1222,7 +1222,7 @@ def test_ui_docs():
     for marker in ["How it works", "Install (Installer)", "Arreglar", "Auto-update", "Auto-repair and Crack Agent",
                    "Crack panel", "Restore original and Uninstall", "FAQ", "Notes", "POTASSIUM-CRACK", "127.0.0.1",
                    "certutil", "Potassium 2.7.x", "tests.py", "In-app panel", "panel_bridge.py",
-                   "Self-update hashes", "0.2.2", "Auth safety guard", "potassium-auth-verified.json",
+                   "Self-update hashes", "0.2.3", "Auth safety guard", "potassium-auth-verified.json",
                    "potassium-auth-error.json", "Not verified", "attach_blocked", "hidden test", "auth_error",
                    "LocalMachine Root", "certstore.py"]:
         check(marker in rd, "readme marker: " + marker)

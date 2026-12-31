@@ -2,7 +2,7 @@
 
 Local auth server for Potassium 2.7.x on Windows. No sign in, no VPN, no real account. Made by Ezur746.
 
-Current version: **0.2.2** (EC P-256 local CA; CA trusted in CurrentUser + LocalMachine Root on install/repair and removed from both on uninstall; embedded CA memory-patch finding: TLS + WebSocket upgrade + token accepted; auth safety guard unchanged: attach stays blocked until the full WSS handshake is verified on the current `bin\Potassium.dll`).
+Current version: **0.2.3** (EC P-256 local CA; CA trusted in CurrentUser + LocalMachine Root on install/repair and removed from both on uninstall; embedded CA memory-patch finding: TLS + WebSocket upgrade + token accepted; auth safety guard unchanged: attach stays blocked until the full WSS handshake is verified on the current `bin\Potassium.dll`).
 
 Potassium is a Tauri app (`Potassium.exe`) plus an executor (`bin\Potassium.dll`). It logs in over HTTPS and then opens a TLS WebSocket to `auth-3430394859384.potassium.pro` to unlock scripts. This crack answers both on your own PC.
 
@@ -43,7 +43,7 @@ Roblox must never show the executor "Authentication Error" dialog and must never
 | `panel.js` | In-app **Potassium Crack** button and panel with the Auth row and warning banner (Repair, Diagnose, Run agent now, Check for update, Start watcher, Uninstall). |
 | `hashes.json` | Expected SHA-256 for the Potassium install files (with accepted/known hashes for the live 2.7.6 files) and the `/hashes` map for the local API. |
 | `version.json` | Update manifest template for GitHub releases. |
-| `notes_v0.2.2.md` | Release notes template. |
+| `notes_v0.2.3.md` | Release notes. |
 | `certstore.py` | Silent CryptoAPI Root store helper: add/find/remove the CA in CurrentUser Root and LocalMachine Root (`--machine`). No window, no certutil. |
 | `installer/PotassiumSetup.py` | Installer and repair app: fake `user.bin`, single auth-host block, CA in CurrentUser Root and LocalMachine Root, hidden server, watcher, WebView2 CDP policy and panel bridge. GUI has Install and Repair buttons. `--repair`, `--silent`, `--test DIR` modes. |
 | `fix/Arreglar-Potassium.py` | Fallback one-click fix and diagnose. Never closes Potassium unless `--close`. Version guard keeps a newer crack. `--silent` and `--test DIR` modes. |
