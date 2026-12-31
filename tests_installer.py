@@ -204,8 +204,12 @@ def test_fresh_install():
         check(setup.hosts_check(sb.hosts)["ok"], "hosts check ok")
         tp = core.cert_thumbprint(sb.crack("ca.crt"))
         store = json.loads(sb.read(sb.paths.certstore).decode("utf-8"))
-        check(store["thumbprints"].get(tp) is True, "CA thumbprint in fake CurrentUser store")
+        check(store["user"]["thumbprints"].get(tp) is True, "CA thumbprint in fake CurrentUser store")
+        check(store["machine"]["thumbprints"].get(tp) is True, "CA thumbprint in fake LocalMachine store")
         check(setup.cert_trusted(sb.paths, sb.crack("ca.crt"))[0], "cert_trusted true")
+        cst = setup.cert_store_state(sb.paths, sb.crack("ca.crt"))
+        check(cst["ok"] and cst["user"] and cst["machine"], "cert store state both stores")
+        check(okline("ca") + "trusted in CurrentUser + LocalMachine Root" in text, "install ca step both stores")
         st = setup.server_status(sb.paths)
         check(st["running"] and st["pid"], "server running in sandbox")
         pidj = json.loads(sb.read(sb.paths.pid_file).decode("utf-8"))
@@ -220,6 +224,9 @@ def test_fresh_install():
         check(diag["ok"], "diagnose ok after install")
         check(all(c["ok"] for c in diag["items"]),
               "all diagnose lines ok: " + json.dumps([c for c in diag["items"] if not c["ok"]]))
+        dca = diag["by_name"]["ca"]
+        check(dca["ok"] and "CurrentUser" in dca["detail"] and "LocalMachine" in dca["detail"],
+              "diagnose ca shows both stores: " + dca["detail"])
     finally:
         sb.close()
 
@@ -241,7 +248,7 @@ def test_rerun_idempotent():
         text = "\n".join(lines)
         check(r2["ok"], "second install ok: " + text)
         check(okline("hosts") + "hosts block already set" in text, "hosts already set")
-        check(okline("ca") + "already trusted" in text, "ca already trusted")
+        check(okline("ca") + "already trusted in CurrentUser + LocalMachine Root" in text, "ca already trusted")
         check(okline("user.bin") + "fake session already set" in text, "user.bin already set")
         check(okline("server") + "server already running" in text, "server already running")
         check(okline("backup") + "already backed up" in text, "backup already done")
@@ -249,7 +256,7 @@ def test_rerun_idempotent():
         check(okline("watcher") + "watcher already running" in text, "watcher already running")
         check(okline("webview2") + "WebView2 policy set (sandbox)" in text, "webview2 policy step")
         check(okline("panel") + "panel bridge started (sandbox)" in text, "panel bridge step")
-        check(okline("runtime") + "all 13 files already up to date" in text, "runtime up to date")
+        check(okline("runtime") + "all 14 files already up to date" in text, "runtime up to date")
         check(sb.read(sb.paths.userbin) == snap_user, "user.bin unchanged")
         check(sb.read(sb.hosts) == snap_hosts, "hosts unchanged")
         check(sb.read(os.path.join(sb.paths.backups, "user.bin.orig")) == snap_orig_user,
@@ -278,7 +285,7 @@ def test_fix_repairs_broken_sandbox():
             r1 = setup.run_install(sandbox=sb.root, pot_dir=sb.pot, logf=lambda m: None)
         check(r1["ok"], "install ok")
         sb.write(sb.hosts, "127.0.0.1 localhost\n")
-        sb.write(sb.paths.certstore, json.dumps({"thumbprints": {}}))
+        sb.write(sb.paths.certstore, json.dumps({"user": {"thumbprints": {}}, "machine": {"thumbprints": {}}}))
         os.remove(sb.paths.userbin)
         os.remove(sb.paths.userbin_bak)
         os.remove(sb.crack("wss_auth.py"))
@@ -298,15 +305,15 @@ def test_fix_repairs_broken_sandbox():
         check(res["ok"], "fix ok: " + text)
         check(okline("runtime") + "copied 1 file to Crack" in text, "re-copied missing runtime files")
         check(okline("hosts") + "added 127.0.0.1 auth-3430394859384.potassium.pro" in text, "hosts re-added")
-        check(okline("ca") + "trusted in CurrentUser Root" in text, "ca re-trusted")
+        check(okline("ca") + "trusted in CurrentUser + LocalMachine Root" in text, "ca re-trusted")
         check(okline("user.bin") + "wrote fake session" in text, "user.bin re-written")
         check(okline("server") + "server started" in text, "server restarted")
         check(okline("watcher") + "heartbeat ok" in text, "watcher restarted")
         check(okline("files") + "4/4 Potassium files found" in text, "diag files OK")
         check(okline("hashes") + "4/4 hashes match hashes.json" in text, "diag hashes OK")
-        check(okline("runtime") + "13/13 crack files in Crack" in text, "diag runtime OK")
+        check(okline("runtime") + "14/14 crack files in Crack" in text, "diag runtime OK")
         check(okline("hosts") + "127.0.0.1 auth-3430394859384.potassium.pro" in text, "diag hosts OK")
-        check(okline("ca") + "trusted in CurrentUser Root" in text, "diag ca OK")
+        check(okline("ca") + "trusted in CurrentUser + LocalMachine Root" in text, "diag ca OK")
         check(okline("server") + "running (pid" in text, "diag server OK")
         check(okline("user.bin") + "username local, expires" in text, "diag user.bin OK")
         check(okline("heartbeat") + "fresh" in text, "diag heartbeat OK")
@@ -314,6 +321,8 @@ def test_fix_repairs_broken_sandbox():
         check("Result: OK" in text, "fix result line OK")
         check(os.path.isfile(sb.crack("wss_auth.py")) and os.path.isfile(sb.crack("ca.crt")), "files restored")
         check(setup.cert_trusted(sb.paths, sb.crack("ca.crt"))[0], "CA trusted after fix")
+        store = json.loads(sb.read(sb.paths.certstore).decode("utf-8"))
+        check(store["user"]["thumbprints"] and store["machine"]["thumbprints"], "fix trusts both stores")
         ht = sb.read(sb.hosts).decode("utf-8")
         check(setup.hosts_check_text(ht)["ok"] and "api.potassium.pro" not in ht, "hosts single line after fix")
         check(setup.server_status(sb.paths)["running"], "server running after fix")
@@ -355,7 +364,7 @@ def test_installer_repair_broken_sandbox():
             r1 = setup.run_install(sandbox=sb.root, pot_dir=sb.pot, logf=lambda m: None)
         check(r1["ok"], "install ok")
         sb.write(sb.hosts, "127.0.0.1 localhost\n")
-        sb.write(sb.paths.certstore, json.dumps({"thumbprints": {}}))
+        sb.write(sb.paths.certstore, json.dumps({"user": {"thumbprints": {}}, "machine": {"thumbprints": {}}}))
         os.remove(sb.paths.userbin)
         os.remove(sb.paths.userbin_bak)
         os.remove(sb.crack("wss_auth.py"))
@@ -377,15 +386,15 @@ def test_installer_repair_broken_sandbox():
         check("=== PotassiumSetup" in text and "repair" in text, "repair header")
         check(okline("runtime") + "copied 1 file to Crack" in text, "repair re-copied missing runtime file")
         check(okline("hosts") + "added 127.0.0.1 auth-3430394859384.potassium.pro" in text, "repair hosts re-added")
-        check(okline("ca") + "trusted in CurrentUser Root" in text, "repair ca re-trusted")
+        check(okline("ca") + "trusted in CurrentUser + LocalMachine Root" in text, "repair ca re-trusted")
         check(okline("user.bin") + "wrote fake session" in text, "repair user.bin rewritten")
         check(okline("server") + "server started" in text, "repair server restarted")
         check(okline("watcher") + "heartbeat ok" in text, "repair watcher restarted")
         check(okline("files") + "4/4 Potassium files found" in text, "repair diag files OK")
         check(okline("hashes") + "4/4 hashes match hashes.json" in text, "repair diag hashes OK")
-        check(okline("runtime") + "13/13 crack files in Crack" in text, "repair diag runtime OK")
+        check(okline("runtime") + "14/14 crack files in Crack" in text, "repair diag runtime OK")
         check(okline("hosts") + "127.0.0.1 auth-3430394859384.potassium.pro" in text, "repair diag hosts OK")
-        check(okline("ca") + "trusted in CurrentUser Root" in text, "repair diag ca OK")
+        check(okline("ca") + "trusted in CurrentUser + LocalMachine Root" in text, "repair diag ca OK")
         check(okline("server") + "running (pid" in text, "repair diag server OK")
         check(okline("user.bin") + "username local, expires" in text, "repair diag user.bin OK")
         check(okline("heartbeat") + "fresh" in text, "repair diag heartbeat OK")
@@ -393,6 +402,10 @@ def test_installer_repair_broken_sandbox():
         check("Result: OK" in text, "repair result line OK")
         check(os.path.isfile(sb.crack("wss_auth.py")) and os.path.isfile(sb.crack("ca.crt")), "runtime restored")
         check(setup.cert_trusted(sb.paths, sb.crack("ca.crt"))[0], "CA trusted after repair")
+        store = json.loads(sb.read(sb.paths.certstore).decode("utf-8"))
+        tp = core.cert_thumbprint(sb.crack("ca.crt"))
+        check(store["user"]["thumbprints"].get(tp) is True and store["machine"]["thumbprints"].get(tp) is True,
+              "repair re-trusts both stores")
         ht = sb.read(sb.hosts).decode("utf-8")
         check(setup.hosts_check_text(ht)["ok"] and "api.potassium.pro" not in ht, "hosts single line after repair")
         check(ht.count("auth-3430394859384.potassium.pro") == 1, "one auth line after repair")
@@ -703,6 +716,99 @@ def test_installer_auth_state():
         sb.close()
 
 
+def test_certstore_both_stores():
+    sb = Sandbox()
+    try:
+        with NoSystemCalls():
+            r1 = setup.run_install(sandbox=sb.root, pot_dir=sb.pot, logf=lambda m: None)
+        check(r1["ok"], "install ok")
+        cert = sb.crack("ca.crt")
+        tp = core.cert_thumbprint(cert)
+        store = json.loads(sb.read(sb.paths.certstore).decode("utf-8"))
+        store["machine"]["thumbprints"].pop(tp, None)
+        sb.write(sb.paths.certstore, json.dumps(store))
+        st = setup.cert_store_state(sb.paths, cert)
+        check(st["user"] and not st["machine"] and not st["ok"], "machine missing -> not trusted")
+        check(not setup.cert_trusted(sb.paths, cert)[0], "cert_trusted false when machine missing")
+        diag = setup.diagnose(sb.paths, sb.pot)
+        dca = diag["by_name"]["ca"]
+        check(not dca["ok"] and "CurrentUser Root only" in dca["detail"]
+              and "CA not trusted in LocalMachine Root (run Repair as admin)" in dca["detail"],
+              "diagnose shows machine missing hint: " + dca["detail"])
+        lines = []
+        with NoSystemCalls():
+            res = setup.run_repair(sandbox=sb.root, pot_dir=sb.pot, logf=lines.append)
+        text = "\n".join(lines)
+        check(res["ok"], "repair ok: " + text)
+        check(okline("ca") + "trusted in CurrentUser + LocalMachine Root" in text, "repair re-trusts both")
+        store2 = json.loads(sb.read(sb.paths.certstore).decode("utf-8"))
+        check(store2["user"]["thumbprints"].get(tp) is True and store2["machine"]["thumbprints"].get(tp) is True,
+              "both stores trusted after repair")
+        diag2 = setup.diagnose(sb.paths, sb.pot)
+        check(diag2["by_name"]["ca"]["ok"], "diagnose ca ok after repair")
+        rlines = []
+        with NoSystemCalls():
+            rm = setup.remove_ca(sb.paths, rlines.append)
+        check(rm["ok"] and not rm["user"] and not rm["machine"], "remove_ca removes both")
+        store3 = json.loads(sb.read(sb.paths.certstore).decode("utf-8"))
+        check(tp not in store3["user"]["thumbprints"] and tp not in store3["machine"]["thumbprints"],
+              "both stores cleared")
+        check(not setup.cert_trusted(sb.paths, cert)[0], "cert_trusted false after remove")
+    finally:
+        sb.close()
+
+
+def test_cert_non_admin_machine():
+    sb = Sandbox()
+    try:
+        with NoSystemCalls():
+            r1 = setup.run_install(sandbox=sb.root, pot_dir=sb.pot, logf=lambda m: None)
+        check(r1["ok"], "install ok")
+        cert = sb.crack("ca.crt")
+        tp = core.cert_thumbprint(cert)
+        sb.write(sb.paths.certstore, json.dumps({"user": {"thumbprints": {}},
+                                                  "machine": {"thumbprints": {}},
+                                                  "deny": ["machine"]}))
+        lines = []
+        with NoSystemCalls():
+            res = setup.run_repair(sandbox=sb.root, pot_dir=sb.pot, logf=lines.append)
+        text = "\n".join(lines)
+        check("machine Root: not admin" in text, "repair logs machine Root: not admin")
+        check(not res["ok"], "repair marks failure when machine Root missing")
+        check(any(s["name"] == "ca" and not s["ok"] and "machine Root: not admin" in s["detail"]
+                  for s in res["steps"]), "ca step marked failed with not-admin detail")
+        store = json.loads(sb.read(sb.paths.certstore).decode("utf-8"))
+        check(store["user"]["thumbprints"].get(tp) is True, "user Root still trusted without admin")
+        check(tp not in store["machine"]["thumbprints"], "machine Root not trusted without admin")
+        dca = res["diagnose"]["by_name"]["ca"]
+        check(not dca["ok"] and "CA not trusted in LocalMachine Root (run Repair as admin)" in dca["detail"],
+              "diagnose hint for missing machine Root: " + dca["detail"])
+        sb.write(sb.paths.certstore, json.dumps({"user": {"thumbprints": {}},
+                                                  "machine": {"thumbprints": {}},
+                                                  "fail": {"machine": "boom"}}))
+        glines = []
+        with NoSystemCalls():
+            r = setup.trust_ca(sb.paths, glines.append)
+        check(not r["ok"] and r["user"] and not r["machine"], "generic machine failure handled")
+        check(any(l == "machine Root: failed (boom)" for l in glines), "machine Root: failed log: " + str(glines))
+        check("machine Root: failed (boom)" in r["detail"], "detail names machine failure: " + r["detail"])
+        store = json.loads(sb.read(sb.paths.certstore).decode("utf-8"))
+        store["user"]["thumbprints"][tp] = True
+        store["machine"]["thumbprints"][tp] = True
+        store.pop("fail", None)
+        store["deny"] = ["machine"]
+        sb.write(sb.paths.certstore, json.dumps(store))
+        rlines = []
+        with NoSystemCalls():
+            rm = setup.remove_ca(sb.paths, rlines.append)
+        check(rm["ok"] and not rm["user"] and rm["machine"], "remove_ca graceful when machine not admin")
+        check("still in LocalMachine Root (run as admin)" in rm["detail"],
+              "remove detail reports machine left: " + rm["detail"])
+        check(any(l == "machine Root: not admin" for l in rlines), "remove logs machine Root: not admin")
+    finally:
+        sb.close()
+
+
 TESTS = [
     ("hosts_text_single", test_hosts_text_single),
     ("fresh_install", test_fresh_install),
@@ -717,6 +823,8 @@ TESTS = [
     ("fix_empty_sandbox", test_fix_from_empty_sandbox),
     ("cli_silent_logs", test_cli_silent_logs),
     ("authsrv_flat_layout", test_authsrv_flat_layout),
+    ("certstore_both_stores", test_certstore_both_stores),
+    ("cert_non_admin_machine", test_cert_non_admin_machine),
 ]
 
 

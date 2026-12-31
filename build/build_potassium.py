@@ -32,7 +32,7 @@ PYI_WORK = os.path.join(HERE, "pyi")
 HASHES_FILE = os.path.join(ROOT, "build_hashes.json")
 MADIUM_ROOT = r"C:\Users\Administrator\.capy\work\madium-crack"
 NO_WINDOW = 0x08000000
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 
 STEPS = ("autopatch", "installer", "fix", "patcher", "all", "hashes")
 EXE_NAMES = {
@@ -68,7 +68,10 @@ def data_files(include_watcher=False):
         src = os.path.join(WSS_DIR, name)
         add(src, ".")
         add(src, "wss")
-    add(os.path.join(POT_DIR, "integration", "certstore.py"), ".")
+    certstore_src = os.path.join(ROOT, "certstore.py")
+    if not os.path.isfile(certstore_src):
+        certstore_src = os.path.join(POT_DIR, "integration", "certstore.py")
+    add(certstore_src, ".")
     if include_watcher:
         exe = os.path.join(DIST, "PotassiumAutoPatch.exe")
         if os.path.isfile(exe):

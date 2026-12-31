@@ -48,12 +48,13 @@ def load_module(name, path):
 
 def test_compile_and_imports():
     with tempfile.TemporaryDirectory(prefix="pot_test_pyc_") as td:
-        for path in (BUILD_SCRIPT, RELEASE_SCRIPT, GOFILE_SCRIPT, PATCHER_MOD, PATCHER_CLI):
+        for path in (BUILD_SCRIPT, RELEASE_SCRIPT, GOFILE_SCRIPT, PATCHER_MOD, PATCHER_CLI,
+                     os.path.join(HERE, "certstore.py")):
             cfile = os.path.join(td, os.path.basename(path) + "c")
             py_compile.compile(path, cfile=cfile, doraise=True)
             check(os.path.isfile(cfile), "compiled " + os.path.basename(path))
     mod = load_module("build_potassium", BUILD_SCRIPT)
-    check(mod.VERSION == "0.2.1", "build version 0.2.1")
+    check(mod.VERSION == "0.2.2", "build version 0.2.2")
     check(mod.STEPS == ("autopatch", "installer", "fix", "patcher", "all", "hashes"), "build steps")
     check(mod.EXE_NAMES == {
         "autopatch": "PotassiumAutoPatch.exe",
@@ -69,6 +70,9 @@ def test_compile_and_imports():
                  "panel_bridge.py", "panel.js"):
         check(need in names, "runtime data " + need)
     check("panel_bridge.py" in mod.REPO_DATA and "panel.js" in mod.REPO_DATA, "panel files in REPO_DATA")
+    cert_src = [src for src, dest in data if os.path.basename(src) == "certstore.py" and dest == "."]
+    check(cert_src and os.path.normcase(os.path.abspath(cert_src[0])) ==
+          os.path.normcase(os.path.join(HERE, "certstore.py")), "repo certstore.py bundled: " + str(cert_src))
     dests = {(os.path.basename(src), dest) for src, dest in data}
     check(("potassium_core.py", ".") in dests and ("potassium_core.py", "repo") in dests, "repo data dests")
     check(("api_server.py", "https") in dests and ("wss_auth.py", "wss") in dests, "https/wss data dests")
@@ -100,7 +104,7 @@ def test_release_generator():
         os.makedirs(root)
         os.makedirs(out)
         exes = ["PotassiumAutoPatch.exe", "Installer-Potassium.exe", "Arreglar-Potassium.exe", "PotassiumPatcherCLI.exe"]
-        hashes = {"version": "0.2.1", "files": {}}
+        hashes = {"version": "0.2.2", "files": {}}
         for i, name in enumerate(exes):
             data = ("fake exe " + name + " " + str(i)).encode()
             p = os.path.join(out, name)
@@ -124,7 +128,7 @@ def test_release_generator():
         check(os.path.isfile(vp), "version.json written")
         with open(vp, encoding="utf-8") as f:
             ver = json.load(f)
-        check(ver["version"] == "0.2.1" and ver["notes"] == "notes_v0.2.1.md", "version 0.2.1")
+        check(ver["version"] == "0.2.2" and ver["notes"] == "notes_v0.2.2.md", "version 0.2.2")
         expected = exes + ["potassium_core.py", "potassium_autopatch.py", "authsrv.py", "crack_ui.js",
                            "panel_bridge.py", "panel.js"]
         check(sorted(ver["files"].keys()) == sorted(expected), "version files: " + str(list(ver["files"])))
@@ -137,15 +141,15 @@ def test_release_generator():
             check(e["sha256"] == hashlib.sha256(data).hexdigest(), "sha256 " + name)
             check(e["size"] == len(data), "size " + name)
             check(e["url"] == "https://github.com/ezurinho/potassium-crack/releases/latest/download/" + name, "url " + name)
-        np = os.path.join(root, "notes_v0.2.1.md")
+        np = os.path.join(root, "notes_v0.2.2.md")
         check(os.path.isfile(np), "notes written")
         with open(np, encoding="utf-8") as f:
             notes = f.read()
-        for marker in ("v0.2.1", "Potassium", "Local auth server", "No sign in", "No VPN", "Watcher + Crack Agent",
+        for marker in ("v0.2.2", "Potassium", "Local auth server", "No sign in", "No VPN", "Watcher + Crack Agent",
                        "Crack panel", "In-app panel", "Self-update hashes", "Auth safety guard",
-                       "potassium-auth-verified.json", "attach"):
+                       "CurrentUser", "LocalMachine", "Root", "uninstall", "handshake"):
             check(marker in notes, "notes marker: " + marker)
-        for name in exes + sources + ["version.json", "notes_v0.2.1.md"]:
+        for name in exes + sources + ["version.json", "notes_v0.2.2.md"]:
             check(os.path.isfile(os.path.join(root, "dist", name)), "dist has " + name)
         with open(os.path.join(root, "dist", "Installer-Potassium.exe"), "rb") as f:
             check(f.read() == b"fake exe Installer-Potassium.exe 1", "exe copied from hashes path")
@@ -284,7 +288,7 @@ def test_patcher_apply_uninstall_sandbox():
         if pdir not in sys.path:
             sys.path.insert(0, pdir)
         pp = load_module("PotassiumPatcher", PATCHER_MOD)
-        state = {"ca": False, "srv": False, "calls": []}
+        state = {"ca_user": False, "ca_machine": False, "srv": False, "calls": []}
         attrs = ["POT_LOCAL_DIR", "CONFIG_DIR", "WATCH_FILE", "AGENT_FILE", "CRACK_SETTINGS_FILE", "SETTINGS_FILE",
                  "PID_FILE", "HOSTS_FILE", "BACKUP_DIR", "USER_BIN", "APP_DATA_DIR", "CA_CERT", "ca_cert_path",
                  "ca_trusted", "ca_trust", "certutil", "server_status", "server_start", "server_stop",
@@ -314,18 +318,36 @@ def test_patcher_apply_uninstall_sandbox():
 
             def fake_certutil(args, timeout=60):
                 state["calls"].append(["certutil"] + list(args))
-                if "-delstore" in args:
-                    state["ca"] = False
                 return 0, "ok"
 
             def fake_ca_trusted(cert_path=None):
-                return {"ok": state["ca"], "machine": False, "user": state["ca"], "thumbprint": "A" * 40,
-                        "cert": cert_path, "detail": "trusted" if state["ca"] else "not trusted"}
+                ok = state["ca_user"] and state["ca_machine"]
+                return {"ok": ok, "machine": state["ca_machine"], "user": state["ca_user"],
+                        "thumbprint": "A" * 40, "cert": cert_path,
+                        "detail": "trusted in CurrentUser + LocalMachine Root" if ok else "not trusted",
+                        "hint": "" if state["ca_machine"] else core.MACHINE_ROOT_HINT}
 
             def fake_ca_trust(enable=True, cert_path=None, stores="both"):
-                state["ca"] = bool(enable)
-                return {"ok": True, "machine": False, "user": state["ca"], "thumbprint": "A" * 40,
-                        "cert": cert_path, "detail": "trusted (fake)" if enable else "certificate removed"}
+                state["calls"].append(["ca_trust", bool(enable), stores])
+                if enable:
+                    if stores in ("both", "machine"):
+                        state["ca_machine"] = True
+                    if stores in ("both", "user"):
+                        state["ca_user"] = True
+                else:
+                    if stores in ("both", "machine"):
+                        state["ca_machine"] = False
+                    if stores in ("both", "user"):
+                        state["ca_user"] = False
+                ok = (state["ca_user"] and state["ca_machine"]) if enable else (
+                    not state["ca_user"] and not state["ca_machine"])
+                if enable:
+                    detail = "trusted in CurrentUser + LocalMachine Root" if ok else "trusted (fake)"
+                else:
+                    detail = ("certificate removed from CurrentUser + LocalMachine Root" if ok
+                              else "certificate removed (fake)")
+                return {"ok": ok, "machine": state["ca_machine"], "user": state["ca_user"],
+                        "thumbprint": "A" * 40, "cert": cert_path, "detail": detail, "hint": ""}
 
             def fake_server_status(**kw):
                 return {"running": state["srv"], "pid": 4242 if state["srv"] else None,
@@ -372,9 +394,11 @@ def test_patcher_apply_uninstall_sandbox():
             res = pp.apply_crack(pot, log=lines.append)
             check(res["ok"], "apply ok: " + " | ".join(lines))
             check(len(res["steps"]) == 9 and all(s["ok"] for s in res["steps"]), "apply 9 steps ok")
-            check(state["srv"] and state["ca"], "apply started server and trusted ca (fake)")
+            check(state["srv"] and state["ca_user"] and state["ca_machine"],
+                  "apply started server and trusted ca in both stores (fake)")
+            check(["ca_trust", True, "both"] in state["calls"], "apply trusts CA in both stores")
             for rel in ("authsrv.py", "potassium_core.py", "potassium_autopatch.py", "hashes.json",
-                        "api_server.py", "certs.py", "ca.crt", "server.crt", "server.key",
+                        "api_server.py", "certs.py", "certstore.py", "ca.crt", "server.crt", "server.key",
                         "wss_auth.py", "static_key.json", "panel_bridge.py", "panel.js"):
                 check(os.path.isfile(os.path.join(local, "Crack", rel)), "deployed Crack/" + rel)
             check(os.path.isfile(os.path.join(local, "Crack", "Backups", "user.bin.orig")), "user.bin backed up")
@@ -386,6 +410,9 @@ def test_patcher_apply_uninstall_sandbox():
 
             patched, slines = pp.status_lines(pot)
             check(patched, "status patched after apply: " + " | ".join(slines))
+            ca_line = [l for l in slines if l.strip().startswith("ca")][0]
+            check("trusted in CurrentUser + LocalMachine Root" in ca_line,
+                  "status ca shows both stores: " + ca_line)
 
             state["calls"].clear()
             ulines = []
@@ -394,7 +421,9 @@ def test_patcher_apply_uninstall_sandbox():
             calls = [c[0] for c in state["calls"]]
             check("watcher_stop" in calls and "task_delete" in calls and "server_stop" in calls, "uninstall stops watcher/task/server")
             check(["webview2_policy", False] in state["calls"], "uninstall removes webview2 policy")
-            check(not state["srv"] and not state["ca"], "uninstall stopped server and removed ca (fake)")
+            check(["ca_trust", False, "both"] in state["calls"], "uninstall removes CA from both stores")
+            check(not state["srv"] and not state["ca_user"] and not state["ca_machine"],
+                  "uninstall stopped server and removed ca in both stores (fake)")
             with open(hosts, encoding="utf-8") as f:
                 htxt = f.read()
             check("potassium.pro" not in htxt and "POTASSIUM-CRACK" not in htxt and "127.0.0.1 localhost" in htxt,

@@ -197,7 +197,8 @@
       if (w.server) setText(root, "v-server", "running \u00b7 port " + (w.port || 443) + (w.server_pid ? " \u00b7 pid " + w.server_pid : ""), "mc-ok");
       else setText(root, "v-server", "stopped", "mc-bad");
       setText(root, "v-hosts", w.hosts ? "on \u00b7 auth host to 127.0.0.1" : "off \u00b7 block missing", w.hosts ? "mc-ok" : "mc-bad");
-      setText(root, "v-cert", w.ca ? "trusted" : "not trusted", w.ca ? "mc-ok" : "mc-bad");
+      var certTxt = w.ca ? "trusted" : ((w.ca_user && w.ca_machine === false) ? "not trusted in LocalMachine Root (run Repair as admin)" : "not trusted");
+      setText(root, "v-cert", certTxt, w.ca ? "mc-ok" : "mc-bad");
     } else {
       setText(root, "v-server", "unknown", "");
       setText(root, "v-hosts", "unknown", "");
@@ -252,7 +253,7 @@
         log("Last heartbeat: " + fmtAgo(age) + " ago, v" + (w.version || "?") + (age < 45 ? "" : " (not running)"), age < 45 ? "mc-ok" : "mc-bad");
         log("Local server: " + (w.server ? "running on port " + (w.port || 443) : "stopped"), w.server ? "mc-ok" : "mc-bad");
         log("Hosts block: " + (w.hosts ? "on" : "off"), w.hosts ? "mc-ok" : "mc-bad");
-        log("Certificate: " + (w.ca ? "trusted" : "not trusted"), w.ca ? "mc-ok" : "mc-bad");
+        log("Certificate: " + (w.ca ? "trusted" : ((w.ca_user && w.ca_machine === false) ? "not trusted in LocalMachine Root (run Repair as admin)" : "not trusted")), w.ca ? "mc-ok" : "mc-bad");
       } else log("No heartbeat file yet. Click Start watcher or open Arreglar-Potassium.exe.", "mc-bad");
       refreshStatus(ui.root);
       return;

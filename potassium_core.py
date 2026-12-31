@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-CRACK_VERSION = "0.2.1"
+CRACK_VERSION = "0.2.2"
 REPO_URL = "https://github.com/ezurinho/potassium-crack"
 UPDATE_MANIFEST = os.environ.get("POTASSIUM_UPDATE_URL", REPO_URL + "/releases/latest/download/version.json")
 
@@ -687,6 +687,9 @@ def ca_cert_path():
     return cands[3]
 
 
+MACHINE_ROOT_HINT = "CA not trusted in LocalMachine Root (run Repair as admin)"
+
+
 def certutil(args, timeout=60):
     exe = shutil.which("certutil") or "certutil"
     try:
@@ -714,49 +717,177 @@ def cert_in_store(user, thumbprint):
         return False
 
 
+def _certstore_module():
+    """Load certstore.py (silent CryptoAPI helper) from the repo, Crack folder or bundle."""
+    cands = []
+    mei = getattr(sys, "_MEIPASS", None)
+    if mei:
+        cands.append(os.path.join(mei, "certstore.py"))
+    here = os.path.dirname(os.path.abspath(__file__))
+    cands += [
+        os.path.join(REPO_DIR, "certstore.py"),
+        os.path.join(here, "certstore.py"),
+    ]
+    pot_root = os.path.dirname(REPO_DIR)
+    cands += [
+        os.path.join(pot_root, "integration", "certstore.py"),
+        os.path.join(pot_root, "repo", "certstore.py"),
+        os.path.join(os.path.dirname(here), "integration", "certstore.py"),
+    ]
+    for p in cands:
+        if not p or not os.path.isfile(p):
+            continue
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("potassium_certstore", p)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+        except Exception:
+            continue
+    return None
+
+
+def _store_add(store, cert):
+    """Add the certificate to one Root store silently (CryptoAPI, certutil fallback)."""
+    mod = _certstore_module()
+    if mod is not None:
+        try:
+            pem = open(cert, "rb").read()
+            if store == "machine":
+                mod.add_to_machine_root(pem)
+            else:
+                mod.add_to_user_root(pem)
+            return True, ""
+        except Exception as e:
+            return False, str(e)
+    args = (["-user"] if store == "user" else []) + ["-addstore", "-f", "Root", cert]
+    rc, out = certutil(args)
+    if rc == 0:
+        return True, ""
+    return False, (out.strip()[:160] or "certutil failed")
+
+
+def _store_remove(store, thumbprint):
+    """Remove the certificate from one Root store silently (CryptoAPI, certutil fallback)."""
+    mod = _certstore_module()
+    if mod is not None:
+        try:
+            if store == "machine":
+                mod.remove_from_machine_root(thumbprint)
+            else:
+                mod.remove_from_user_root(thumbprint)
+            return True, ""
+        except Exception as e:
+            return False, str(e)
+    args = (["-user"] if store == "user" else []) + ["-delstore", "Root", thumbprint]
+    rc, out = certutil(args)
+    if rc == 0:
+        return True, ""
+    return False, (out.strip()[:160] or "certutil failed")
+
+
 def ca_trusted(cert_path=None):
+    """Root store state. ok=True only when the CA is in both CurrentUser Root and LocalMachine Root."""
     cert = cert_path or ca_cert_path()
     tp = cert_thumbprint(cert) if cert and os.path.isfile(cert) else ""
     if not tp:
         return {"ok": False, "machine": False, "user": False, "thumbprint": "", "cert": cert,
-                "detail": "ca.crt not found"}
+                "detail": "ca.crt not found", "hint": ""}
     machine = cert_in_store(False, tp)
     user = cert_in_store(True, tp)
-    detail = "trusted" if (machine or user) else "not trusted"
-    return {"ok": machine or user, "machine": machine, "user": user, "thumbprint": tp, "cert": cert, "detail": detail}
+    if machine and user:
+        detail, hint = "trusted in CurrentUser + LocalMachine Root", ""
+    elif user:
+        detail, hint = "trusted in CurrentUser Root only; " + MACHINE_ROOT_HINT, MACHINE_ROOT_HINT
+    elif machine:
+        detail, hint = "trusted in LocalMachine Root only; CA not trusted in CurrentUser Root (run Repair)", ""
+    else:
+        detail, hint = "not trusted in CurrentUser Root or LocalMachine Root; " + MACHINE_ROOT_HINT, MACHINE_ROOT_HINT
+    return {"ok": bool(machine and user), "machine": machine, "user": user, "thumbprint": tp, "cert": cert,
+            "detail": detail, "hint": hint}
 
 
 def ca_trust(enable=True, cert_path=None, stores="both"):
-    """Add or remove the local certificate in the Root store (machine and user)."""
+    """Add or remove the local certificate in CurrentUser Root and LocalMachine Root (silent)."""
     cert = cert_path or ca_cert_path()
     if not cert or not os.path.isfile(cert):
-        return {"ok": False, "machine": False, "user": False, "detail": "ca.crt not found", "cert": cert}
+        return {"ok": False, "machine": False, "user": False, "thumbprint": "", "cert": cert,
+                "detail": "ca.crt not found", "hint": ""}
     tp = cert_thumbprint(cert)
     want_machine = stores in ("both", "machine")
     want_user = stores in ("both", "user")
+    errors = {}
     if enable:
-        if want_machine:
-            certutil(["-addstore", "-f", "Root", cert])
-        if want_user:
-            certutil(["-user", "-addstore", "-f", "Root", cert])
+        if want_user and not cert_in_store(True, tp):
+            ok, err = _store_add("user", cert)
+            if not ok:
+                errors["user"] = err
+        if want_machine and not cert_in_store(False, tp):
+            ok, err = _store_add("machine", cert)
+            if not ok:
+                errors["machine"] = err
     else:
-        if want_machine:
-            certutil(["-delstore", "Root", tp])
-        if want_user:
-            certutil(["-user", "-delstore", "Root", tp])
+        if want_user and cert_in_store(True, tp):
+            ok, err = _store_remove("user", tp)
+            if not ok:
+                errors["user"] = err
+        if want_machine and cert_in_store(False, tp):
+            ok, err = _store_remove("machine", tp)
+            if not ok:
+                errors["machine"] = err
     res = ca_trusted(cert)
+    res["cert"] = cert
+    res["errors"] = errors
     if not enable:
-        ok = not res["machine"] and not res["user"]
-        return {"ok": ok, "machine": res["machine"], "user": res["user"], "thumbprint": tp, "cert": cert,
-                "detail": "certificate removed" if ok else "certificate is still trusted"}
+        removed_user = bool(want_user and not res["user"])
+        removed_machine = bool(want_machine and not res["machine"])
+        left = []
+        if want_user and res["user"]:
+            left.append("CurrentUser Root")
+        if want_machine and res["machine"]:
+            left.append("LocalMachine Root")
+        ok = not left
+        if ok:
+            if removed_user and removed_machine:
+                detail = "certificate removed from CurrentUser + LocalMachine Root"
+            elif removed_user:
+                detail = "certificate removed from CurrentUser Root"
+            elif removed_machine:
+                detail = "certificate removed from LocalMachine Root"
+            else:
+                detail = "certificate already removed"
+        elif res["user"] and res["machine"]:
+            detail = "certificate is still trusted in CurrentUser + LocalMachine Root (run as admin)"
+        elif res["user"]:
+            detail = "certificate is still trusted in CurrentUser Root"
+        else:
+            detail = "removed from CurrentUser Root; still in LocalMachine Root (run as admin)"
+        res.update({"ok": ok, "detail": detail, "hint": "", "removed": {"user": removed_user, "machine": removed_machine},
+                    "left": left})
+        return res
+    if stores == "user":
+        ok = bool(res["user"])
+    elif stores == "machine":
+        ok = bool(res["machine"])
+    else:
+        ok = bool(res["machine"] and res["user"])
+    res["ok"] = ok
     if res["machine"] and res["user"]:
-        detail = "trusted (machine + user)"
+        detail = "trusted in CurrentUser + LocalMachine Root"
     elif res["user"]:
-        detail = "trusted (user only)"
+        detail = "trusted in CurrentUser Root only; " + MACHINE_ROOT_HINT
     elif res["machine"]:
-        detail = "trusted (machine only)"
+        detail = "trusted in LocalMachine Root only; CA not trusted in CurrentUser Root (run Repair)"
     else:
         detail = "could not trust the certificate (run as admin)"
+    if errors:
+        bits = []
+        if "user" in errors:
+            bits.append("user Root: %s" % errors["user"])
+        if "machine" in errors:
+            bits.append("machine Root: %s" % errors["machine"])
+        detail += " [" + "; ".join(bits) + "]"
     res["detail"] = detail
     return res
 
@@ -1035,7 +1166,8 @@ def verify(pot_dir=None, hosts_path=None, cert_path=None, check_server=True, pid
     if not checks["hosts"]:
         problems.append("hosts block is missing or wrong")
     if not checks["ca"]:
-        problems.append("local certificate is not trusted")
+        hint = ca.get("hint") or ""
+        problems.append("local certificate is not trusted" + (": " + hint if hint else ""))
     if check_server and not checks["server"]:
         problems.append("local auth server is not running")
     patched = all(checks.values())

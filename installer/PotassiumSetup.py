@@ -4,7 +4,7 @@
 Plan A (hybrid):
   1. fake user.bin in %APPDATA%\\com.pot.potassium-tauri (skips the login screen)
   2. POTASSIUM-CRACK hosts block with only 127.0.0.1 auth-3430394859384.potassium.pro
-  3. local root CA trusted in the CurrentUser Root store only
+  3. local root CA trusted in the CurrentUser Root and LocalMachine Root stores
   4. local auth server (authsrv.py) on 127.0.0.1:443, started hidden with pythonw
   5. watcher PotassiumAutoPatch registered as a scheduled task and started
 
@@ -61,6 +61,7 @@ REQUIRED_RUNTIME = (
     "api_server.py",
     "wss_auth.py",
     "certs.py",
+    "certstore.py",
     "static_key.json",
     "ca.crt",
     "server.crt",
@@ -357,26 +358,70 @@ def apply_hosts(paths, enable=True):
     return {"ok": ok, "changed": True, "detail": detail, "state": st}
 
 
-# --------------------------------------------------------------------------- certificate (CurrentUser Root only)
+# --------------------------------------------------------------------------- certificate (CurrentUser + LocalMachine Root)
+
+
+def _sandbox_store_has(j, store, tp):
+    s = j.get(store)
+    if isinstance(s, dict):
+        tps = s.get("thumbprints")
+        if isinstance(tps, dict):
+            return bool(tps.get(tp))
+        return bool(s.get(tp))
+    if store == "user" and isinstance(j.get("thumbprints"), dict):
+        return bool(j["thumbprints"].get(tp))
+    return False
+
+
+def _sandbox_mark(paths, store, tp, value=True):
+    j = core.read_json(paths.certstore, {})
+    if not isinstance(j, dict):
+        j = {}
+    s = j.get(store)
+    if not isinstance(s, dict):
+        s = {}
+    tps = s.get("thumbprints")
+    if not isinstance(tps, dict):
+        tps = {}
+    if value:
+        tps[tp] = True
+    else:
+        tps.pop(tp, None)
+    s["thumbprints"] = tps
+    j[store] = s
+    core.write_json_atomic(paths.certstore, j, indent=2)
+
+
+def cert_store_state(paths, cert_path):
+    """CurrentUser and LocalMachine Root trust state for ca.crt. ok=True only when both have it."""
+    out = {"ok": False, "user": False, "machine": False, "thumbprint": "", "cert": cert_path}
+    if not cert_path or not os.path.isfile(cert_path):
+        return out
+    tp = core.cert_thumbprint(cert_path)
+    if not tp:
+        return out
+    if paths.sandbox:
+        j = core.read_json(paths.certstore, {})
+        if not isinstance(j, dict):
+            j = {}
+        user = _sandbox_store_has(j, "user", tp)
+        machine = _sandbox_store_has(j, "machine", tp)
+    else:
+        user = bool(core.cert_in_store(True, tp))
+        machine = bool(core.cert_in_store(False, tp))
+    return {"ok": bool(user and machine), "user": user, "machine": machine, "thumbprint": tp, "cert": cert_path}
 
 
 def cert_trusted(paths, cert_path):
-    if not cert_path or not os.path.isfile(cert_path):
-        return False, ""
-    tp = core.cert_thumbprint(cert_path)
-    if not tp:
-        return False, ""
-    if paths.sandbox:
-        j = core.read_json(paths.certstore, {})
-        tps = j.get("thumbprints") if isinstance(j, dict) else None
-        return bool(isinstance(tps, dict) and tps.get(tp)), tp
-    return bool(core.cert_in_store(True, tp)), tp
+    st = cert_store_state(paths, cert_path)
+    return bool(st["ok"]), st["thumbprint"]
 
 
-def _certutil_add_user_root(cert):
+def _certutil_add_root(cert, machine=False):
     exe = shutil.which("certutil") or "certutil"
+    args = [exe] + ([] if machine else ["-user"]) + ["-addstore", "-f", "Root", cert]
     try:
-        r = subprocess.run([exe, "-user", "-addstore", "-f", "Root", cert], capture_output=True, text=True,
+        r = subprocess.run(args, capture_output=True, text=True,
                            creationflags=core.NO_WINDOW, timeout=60, close_fds=True)
         return r.returncode == 0
     except Exception:
@@ -396,36 +441,175 @@ def _load_certstore():
         return None
 
 
+def _is_access_denied(err):
+    if isinstance(err, PermissionError):
+        return True
+    for attr in ("winerror", "errno"):
+        if getattr(err, attr, None) == 5:
+            return True
+    if getattr(err, "args", None) and err.args[0] == 5:
+        return True
+    s = str(err).lower()
+    return "access is denied" in s or "access denied" in s
+
+
+def _sandbox_store_error(paths, store):
+    j = core.read_json(paths.certstore, {})
+    if not isinstance(j, dict):
+        return None
+    fail = j.get("fail")
+    if isinstance(fail, dict) and store in fail:
+        return fail.get(store)
+    deny = j.get("deny")
+    if isinstance(deny, list) and store in deny:
+        return 5
+    return None
+
+
+def _store_add(paths, store, cert, pem, logf=None):
+    if paths.sandbox:
+        err = _sandbox_store_error(paths, store)
+        if err is not None:
+            if isinstance(err, int):
+                raise PermissionError(err, "access denied (sandbox)")
+            raise OSError(str(err))
+        _sandbox_mark(paths, store, core.cert_thumbprint(cert), True)
+        return True
+    mod = _load_certstore()
+    if mod is not None:
+        try:
+            if store == "machine":
+                mod.add_to_machine_root(pem)
+            else:
+                mod.add_to_user_root(pem)
+            return True
+        except Exception as e:
+            if store == "machine":
+                raise
+            if logf:
+                logf("user Root: CryptoAPI helper failed: %s" % e)
+    if _certutil_add_root(cert, machine=(store == "machine")):
+        return True
+    raise OSError("could not add to %s Root" % ("LocalMachine" if store == "machine" else "CurrentUser"))
+
+
+def _store_remove(paths, store, cert, tp, logf=None):
+    if paths.sandbox:
+        err = _sandbox_store_error(paths, store)
+        if err is not None:
+            if isinstance(err, int):
+                raise PermissionError(err, "access denied (sandbox)")
+            raise OSError(str(err))
+        _sandbox_mark(paths, store, tp, False)
+        return True
+    mod = _load_certstore()
+    if mod is not None:
+        try:
+            if store == "machine":
+                mod.remove_from_machine_root(tp)
+            else:
+                mod.remove_from_user_root(tp)
+            return True
+        except Exception as e:
+            if store == "machine":
+                raise
+            if logf:
+                logf("user Root: CryptoAPI helper failed: %s" % e)
+    exe = shutil.which("certutil") or "certutil"
+    args = [exe] + (["-user"] if store == "user" else []) + ["-delstore", "Root", tp]
+    try:
+        r = subprocess.run(args, capture_output=True, text=True,
+                           creationflags=core.NO_WINDOW, timeout=60, close_fds=True)
+        if r.returncode == 0:
+            return True
+    except Exception as e:
+        if store == "machine":
+            raise
+    raise OSError("could not remove from %s Root" % ("LocalMachine" if store == "machine" else "CurrentUser"))
+
+
+def _store_fail_msg(store, err):
+    label = "machine" if store == "machine" else "user"
+    if _is_access_denied(err):
+        return "%s Root: not admin" % label
+    return "%s Root: failed (%s)" % (label, err)
+
+
 def trust_ca(paths, logf=None):
     cert = os.path.join(paths.crack, "ca.crt")
     if not os.path.isfile(cert):
-        return {"ok": False, "detail": "ca.crt not found in Crack"}
-    trusted, tp = cert_trusted(paths, cert)
-    if trusted:
-        return {"ok": True, "detail": "already trusted in CurrentUser Root (%s...)" % tp[:12], "thumbprint": tp}
-    if paths.sandbox:
-        j = core.read_json(paths.certstore, {})
-        if not isinstance(j, dict):
-            j = {}
-        tps = j.get("thumbprints") if isinstance(j.get("thumbprints"), dict) else {}
-        tps[tp] = True
-        j["thumbprints"] = tps
-        core.write_json_atomic(paths.certstore, j, indent=2)
-        return {"ok": True, "detail": "trusted in CurrentUser Root (%s...)" % tp[:12], "thumbprint": tp}
-    _certutil_add_user_root(cert)
-    trusted, tp = cert_trusted(paths, cert)
-    if not trusted:
-        mod = _load_certstore()
-        if mod is not None:
-            try:
-                mod.add_to_user_root(open(cert, "rb").read())
-            except Exception as e:
-                if logf:
-                    logf("ca: CryptoAPI helper failed: %s" % e)
-        trusted, tp = cert_trusted(paths, cert)
-    if trusted:
-        return {"ok": True, "detail": "trusted in CurrentUser Root (%s...)" % tp[:12], "thumbprint": tp}
-    return {"ok": False, "detail": "could not trust ca.crt in CurrentUser Root (run as admin?)", "thumbprint": tp}
+        return {"ok": False, "detail": "ca.crt not found in Crack", "thumbprint": "", "user": False, "machine": False}
+    try:
+        pem = open(cert, "rb").read()
+    except Exception as e:
+        return {"ok": False, "detail": "ca.crt read failed: %s" % e, "thumbprint": "",
+                "user": False, "machine": False}
+    st = cert_store_state(paths, cert)
+    tp = st["thumbprint"]
+    if not tp:
+        return {"ok": False, "detail": "ca.crt thumbprint failed", "thumbprint": "", "user": False, "machine": False}
+    if st["user"] and st["machine"]:
+        return {"ok": True, "detail": "already trusted in CurrentUser + LocalMachine Root (%s...)" % tp[:12],
+                "thumbprint": tp, "user": True, "machine": True}
+    notes = {}
+    for store in ("user", "machine"):
+        if st[store]:
+            continue
+        try:
+            _store_add(paths, store, cert, pem, logf)
+        except Exception as e:
+            msg = _store_fail_msg(store, e)
+            notes[store] = msg
+            if logf:
+                logf(msg)
+    st2 = cert_store_state(paths, cert)
+    user, machine = st2["user"], st2["machine"]
+    if user and machine:
+        return {"ok": True, "detail": "trusted in CurrentUser + LocalMachine Root (%s...)" % tp[:12],
+                "thumbprint": tp, "user": True, "machine": True}
+    if user:
+        detail = "trusted in CurrentUser Root only (%s...); %s" % (
+            tp[:12], notes.get("machine") or core.MACHINE_ROOT_HINT)
+    elif machine:
+        detail = "trusted in LocalMachine Root only (%s...); %s" % (
+            tp[:12], notes.get("user") or "not trusted in CurrentUser Root")
+    else:
+        detail = "could not trust ca.crt in CurrentUser or LocalMachine Root (%s...); %s" % (
+            tp[:12], "; ".join(notes.get(s) for s in ("user", "machine") if notes.get(s)) or "failed")
+    return {"ok": False, "detail": detail, "thumbprint": tp, "user": user, "machine": machine}
+
+
+def remove_ca(paths, logf=None):
+    """Remove the local CA from CurrentUser Root and LocalMachine Root (silent, best effort)."""
+    cert = os.path.join(paths.crack, "ca.crt")
+    if not os.path.isfile(cert):
+        return {"ok": True, "detail": "no local certificate found", "user": False, "machine": False}
+    st = cert_store_state(paths, cert)
+    tp = st["thumbprint"]
+    if not tp:
+        return {"ok": True, "detail": "no local certificate thumbprint", "user": False, "machine": False}
+    for store in ("user", "machine"):
+        if not st[store]:
+            continue
+        try:
+            _store_remove(paths, store, cert, tp, logf)
+        except Exception as e:
+            msg = _store_fail_msg(store, e)
+            if logf:
+                logf(msg)
+    st2 = cert_store_state(paths, cert)
+    user, machine = st2["user"], st2["machine"]
+    if not user and not machine:
+        return {"ok": True, "detail": "certificate removed from CurrentUser + LocalMachine Root",
+                "user": False, "machine": False}
+    if not user and machine:
+        return {"ok": True, "detail": "removed from CurrentUser Root; still in LocalMachine Root (run as admin)",
+                "user": False, "machine": True}
+    if user and not machine:
+        return {"ok": False, "detail": "certificate is still trusted in CurrentUser Root",
+                "user": True, "machine": False}
+    return {"ok": False, "detail": "certificate is still trusted in CurrentUser + LocalMachine Root",
+            "user": True, "machine": True}
 
 
 # --------------------------------------------------------------------------- fake user.bin
@@ -1056,7 +1240,8 @@ def simulate_watcher(paths, pot_dir):
     """Sandbox watcher: write the same heartbeat and agent report the real watcher writes."""
     srv = server_status(paths)
     hb_ok = hosts_check(paths.hosts)["ok"]
-    ca_ok, _tp = cert_trusted(paths, os.path.join(paths.crack, "ca.crt"))
+    ca_state = cert_store_state(paths, os.path.join(paths.crack, "ca.crt"))
+    ca_ok = ca_state["ok"]
     rep = verify_potassium(paths, pot_dir)
     files_ok = not (rep.get("missing") or [])
     hashes_ok = (not (rep.get("hash_bad") or [])) if rep.get("has_expected_hashes") else True
@@ -1075,6 +1260,8 @@ def simulate_watcher(paths, pot_dir):
         "port": srv.get("port") or core.SERVER_PORT,
         "hosts": bool(hb_ok),
         "ca": bool(ca_ok),
+        "ca_user": bool(ca_state["user"]),
+        "ca_machine": bool(ca_state["machine"]),
         "files": bool(files_ok),
         "hashes": bool(hashes_ok),
         "app_version": "",
@@ -1185,13 +1372,18 @@ def diagnose(paths, pot_dir):
     add("hosts", hst["ok"], ("%s %s" % (HOSTS_IP, HOSTS_HOST)) if hst["ok"] else _hosts_problem(hst))
 
     cert = os.path.join(paths.crack, "ca.crt")
-    trusted, tp = cert_trusted(paths, cert)
+    cst = cert_store_state(paths, cert)
+    tp = cst["thumbprint"]
     if not os.path.isfile(cert):
         add("ca", False, "ca.crt not found in Crack")
-    elif trusted:
-        add("ca", True, "trusted in CurrentUser Root (%s...)" % tp[:12])
+    elif cst["user"] and cst["machine"]:
+        add("ca", True, "trusted in CurrentUser + LocalMachine Root (%s...)" % tp[:12])
+    elif cst["user"]:
+        add("ca", False, "trusted in CurrentUser Root only (%s...); %s" % (tp[:12], core.MACHINE_ROOT_HINT))
+    elif cst["machine"]:
+        add("ca", False, "trusted in LocalMachine Root only (%s...); not trusted in CurrentUser Root" % tp[:12])
     else:
-        add("ca", False, "not trusted in CurrentUser Root")
+        add("ca", False, "not trusted in CurrentUser Root or LocalMachine Root; " + core.MACHINE_ROOT_HINT)
 
     srv = server_status(paths)
     if srv.get("running"):

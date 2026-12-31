@@ -309,6 +309,8 @@ def process_once(pot_dir, state, report=None):
         "hashes_ok": report["checks"]["hashes"],
         "hosts_ok": report["checks"]["hosts"],
         "ca_ok": report["checks"]["ca"],
+        "ca_user": bool((report.get("ca") or {}).get("user")),
+        "ca_machine": bool((report.get("ca") or {}).get("machine")),
         "server_ok": report["checks"]["server"],
         "server_pid": srv.get("pid"),
         "server_version": srv.get("version"),
@@ -341,6 +343,8 @@ def _write_heartbeat(pot_dir, state):
             "port": srv.get("port") or core.SERVER_PORT,
             "hosts": bool(state.get("hosts_ok")),
             "ca": bool(state.get("ca_ok")),
+            "ca_user": bool(state.get("ca_user")),
+            "ca_machine": bool(state.get("ca_machine")),
             "files": bool(state.get("files_ok")),
             "hashes": bool(state.get("hashes_ok")),
             "self_updated": state.get("self_updated") or [],
@@ -433,7 +437,7 @@ def restore_original(pot_dir):
         if cert and os.path.isfile(cert):
             r = core.ca_trust(False, cert_path=cert)
             out["steps"].append("certificate: " + (r.get("detail") or ""))
-            if not r.get("ok"):
+            if not r.get("ok") and r.get("user"):
                 out["ok"] = False
         else:
             out["steps"].append("certificate: ca.crt not found (skipped)")
@@ -620,6 +624,8 @@ def _write_diagnose(pot_dir, report=None, ok=None, steps=None):
     agent = core.read_json(core.AGENT_FILE, {})
     agent = agent if isinstance(agent, dict) else {}
     srv = rep.get("server") or {}
+    ca = rep.get("ca") if isinstance(rep.get("ca"), dict) else {}
+    ca_detail = ca.get("detail") or ("trusted" if checks.get("ca") else "not trusted")
     if checks.get("hashes"):
         if rep.get("self_updated"):
             hdetail = "self-updated (matches live /hashes): " + ", ".join(rep["self_updated"])
@@ -637,7 +643,7 @@ def _write_diagnose(pot_dir, report=None, ok=None, steps=None):
          "detail": ("on (127.0.0.1 auth-3430394859384.potassium.pro)" if checks.get("hosts")
                     else "block missing or wrong"), "critical": True},
         {"id": "ca", "title": "Local certificate", "ok": bool(checks.get("ca")),
-         "detail": (rep.get("ca") or {}).get("detail") or ("trusted" if checks.get("ca") else "not trusted"), "critical": True},
+         "detail": ca_detail, "critical": True},
         {"id": "server", "title": "Local server", "ok": bool(checks.get("server")),
          "detail": ("running (pid %s, port %s)" % (srv.get("pid"), srv.get("port") or core.SERVER_PORT))
          if checks.get("server") else "not running", "critical": True},
@@ -661,6 +667,8 @@ def _write_diagnose(pot_dir, report=None, ok=None, steps=None):
                       "alive": bool(hb_age is not None and hb_age < 45)},
         "agent": {"status": agent.get("status"), "summary": agent.get("summary"), "ts": agent.get("ts")},
         "hosts_block": _hosts_block_text(),
+        "ca": {"ok": bool(checks.get("ca")), "user": bool(ca.get("user")), "machine": bool(ca.get("machine")),
+               "detail": ca_detail, "hint": ca.get("hint") or ""},
         "server": {"pid": srv.get("pid"), "port": srv.get("port") or core.SERVER_PORT,
                    "running": bool(srv.get("running"))},
         "log_tail": _log_tail(20),
@@ -772,9 +780,9 @@ AGENT_STEPS = {
         "Then click Run agent now again or open Arreglar-Potassium.exe.",
     ],
     "ca_missing": [
-        "Open a terminal as administrator in the crack folder.",
-        "Run: certutil -addstore -f Root ca.crt",
-        "Then run: certutil -user -addstore -f Root ca.crt",
+        "CA not trusted in LocalMachine Root (run Repair as admin).",
+        "Run Installer Repair (or Arreglar-Potassium.exe) as administrator so ca.crt is trusted in CurrentUser Root and LocalMachine Root.",
+        "Or open a terminal as administrator in the crack folder and run: certutil -addstore -f Root ca.crt",
         "If ca.crt is missing, start the watcher once so authsrv.py generates it.",
     ],
     "server_down": [
@@ -979,14 +987,7 @@ def _agent_fix_ca_trust(obs):
     r = core.ca_trust(True)
     if r.get("ok"):
         return {"ok": True, "detail": "certificate " + (r.get("detail") or "trusted")}
-    return {"ok": False, "detail": r.get("detail") or "could not trust the certificate"}
-
-
-def _agent_fix_ca_trust_user(obs):
-    r = core.ca_trust(True, stores="user")
-    if r.get("ok"):
-        return {"ok": True, "detail": "certificate trusted (user store)"}
-    return {"ok": False, "detail": r.get("detail") or "could not trust the certificate"}
+    return {"ok": False, "detail": r.get("detail") or core.MACHINE_ROOT_HINT}
 
 
 def _agent_fix_server_start(obs):
@@ -1038,7 +1039,7 @@ AGENT_FIXES = {
     "files_missing": {"restore_backup": _agent_fix_files_restore},
     "hosts_missing": {"add_hosts": _agent_fix_hosts_add, "rewrite_hosts": _agent_fix_hosts_rewrite},
     "hosts_stale": {"rewrite_hosts": _agent_fix_hosts_rewrite, "add_hosts": _agent_fix_hosts_add},
-    "ca_missing": {"trust_ca": _agent_fix_ca_trust, "trust_ca_user": _agent_fix_ca_trust_user},
+    "ca_missing": {"trust_ca": _agent_fix_ca_trust},
     "server_down": {"start_server": _agent_fix_server_start, "restart_server": _agent_fix_server_restart},
     "server_version_mismatch": {"restart_server": _agent_fix_server_restart},
     "auth_error": {"disable_attach": _agent_fix_disable_attach},
@@ -1135,7 +1136,7 @@ def agent_tick(state, force=False, report=None):
 
     if not obs["ca"].get("ok"):
         run_case("ca_missing", "Local certificate", True, AGENT_FIXES["ca_missing"],
-                 "the local certificate is not trusted")
+                 obs["ca"].get("detail") or "the local certificate is not trusted")
 
     srv = obs["server"]
     if not srv.get("running"):
@@ -1205,6 +1206,9 @@ def agent_tick(state, force=False, report=None):
     state["hashes_ok"] = final["checks"]["hashes"]
     state["hosts_ok"] = final["checks"]["hosts"]
     state["ca_ok"] = final["checks"]["ca"]
+    fca = final.get("ca") if isinstance(final.get("ca"), dict) else {}
+    state["ca_user"] = bool(fca.get("user"))
+    state["ca_machine"] = bool(fca.get("machine"))
     state["server_ok"] = final["checks"]["server"]
     state["server_pid"] = fsrv.get("pid")
     state["server_version"] = fsrv.get("version")

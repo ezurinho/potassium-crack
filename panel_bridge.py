@@ -711,7 +711,9 @@ class Bridge:
             "app_version": hb.get("app_version") or "", "gui_name": hb.get("gui_name") or "",
             "checks": checks, "files": {}, "missing": [], "hash_bad": [],
             "hosts": {"ok": checks["hosts"], "mapped": [], "missing": [], "stale": []},
-            "ca": {"ok": checks["ca"], "detail": "trusted" if checks["ca"] else "not trusted"},
+            "ca": {"ok": checks["ca"], "user": checks["ca"], "machine": checks["ca"],
+                   "detail": "trusted in CurrentUser + LocalMachine Root" if checks["ca"] else "not trusted",
+                   "hint": "" if checks["ca"] else "CA not trusted in LocalMachine Root (run Repair as admin)"},
             "server": {"running": checks["server"], "port": port, "pid": info.get("pid"),
                        "version": info.get("version")},
             "problems": [],
@@ -852,7 +854,10 @@ class Bridge:
             },
             "ca": {
                 "ok": bool(ca.get("ok")),
+                "user": bool(ca.get("user")),
+                "machine": bool(ca.get("machine")),
                 "detail": ca.get("detail") or ("trusted" if ca.get("ok") else "not trusted"),
+                "hint": ca.get("hint") or "",
             },
             "user_bin": {
                 "ok": bool(ub.get("ok")),

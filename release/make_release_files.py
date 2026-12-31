@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Write the release files for Potassium Crack from build_hashes.json.
 
-- version.json: version 0.2.1, files with sha256/size/url for GitHub releases.
-- notes_v0.2.1.md: short English release notes.
+- version.json: version 0.2.2, files with sha256/size/url for GitHub releases.
+- notes_v0.2.2.md: short English release notes.
 - dist\\: copy the exes and sources.
 
-Usage: python make_release_files.py [--hashes PATH] [--root DIR] [--version 0.2.1]
+Usage: python make_release_files.py [--hashes PATH] [--root DIR] [--version 0.2.2]
 """
 import argparse
 import hashlib
@@ -15,7 +15,7 @@ import shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 REPO_URL = "https://github.com/ezurinho/potassium-crack"
 DOWNLOAD_URL = REPO_URL + "/releases/latest/download/"
 EXES = ["PotassiumAutoPatch.exe", "Installer-Potassium.exe", "Arreglar-Potassium.exe", "PotassiumPatcherCLI.exe"]
@@ -59,15 +59,16 @@ def build_notes(version=VERSION):
 
 Local auth server for Potassium 2.7.x on Windows. No sign in, no VPN, no real account.
 
-## What is new in v0.2.1
+## What is new in v0.2.2
 
-- **Auth safety guard**: the app only lets Potassium attach when the WSS auth handshake is verified on the current `bin\\Potassium.dll`. Until then the in-app helper blocks the `attach` call, so Roblox never gets the Authentication Error dialog and never crashes from a failed auth.
-- **Verified state file**: `Config\\potassium-auth-verified.json` stores `ok`, `ts`, `dll_sha` and `by`. A missing file or a different `bin\\Potassium.dll` sha means "not verified".
-- **WSS log watcher**: the watcher reads new `wss.log` lines. `auth ok` marks the handshake verified and removes the error file. An error line with `error_code=` writes `Config\\potassium-auth-error.json`, clears the verified state and logs `AUTH ERROR code=N: attach disabled`.
-- **Clean WSS error path**: every handshake error sends the encrypted error envelope when a session key exists (plaintext fallback only for step 1/2) and closes with code 1000.
-- **Panel Auth row**: the in-app panel shows Auth: Verified or Not verified — attach blocked, plus a warning banner that tells you to run the hidden test first.
-- **Installer**: a fresh install never verifies auth. Repair keeps a verified file only while `bin\\Potassium.dll` still matches.
-- **Agent case**: `auth_error` -> `disable_attach` keeps attach disabled. It never loops and never re-enables attach.
+- **EC P-256 CA certificate**: `ca.crt` is now an ECDSA P-256 root CA. Its PEM is 664 bytes, so it fits in the 969-byte root CA slot that the live 2.7.6 executor DLL builds in memory. `server.crt` and `server.key` are RSA 2048 and signed by this CA, with the same 5 names.
+- **Embedded CA patch finding**: the executor DLL decrypts a 969-byte WE1 root CA PEM into a private heap block at init. The hidden test overwrites that block with our 664-byte EC CA PEM plus newline padding before the token is sent. TLS, the WebSocket upgrade and the token are now accepted (`wss.log`: `auth_header=present mode=raw token_len=215`).
+- **CA trusted in CurrentUser + LocalMachine Root**: install and repair trust `ca.crt` in both Root stores, and uninstall removes it from both.
+- **Silent certificate helper**: `certstore.py` adds, finds and removes the CA in CurrentUser Root and LocalMachine Root with CryptoAPI (`--machine` for LocalMachine). No certutil window.
+- **Install and Repair**: add the CA to both stores. If the tool is not admin, the machine Root step logs `machine Root: not admin` and the rest of the install still runs.
+- **Diagnose and panel**: show CurrentUser Root and LocalMachine Root state. The certificate is ok only when both stores have the CA, with the hint `CA not trusted in LocalMachine Root (run Repair as admin)` when machine Root is missing.
+- **Uninstall**: removes the CA from CurrentUser Root and LocalMachine Root. A not-admin machine error is reported, not fatal.
+- **Auth safety guard unchanged**: attach still waits for the verified WSS handshake on the current `bin\\Potassium.dll`. The 2.7.6 handshake is not done yet: after the token, the DLL does not answer the step 1 challenge, so attach stays blocked.
 
 ## Base features
 
@@ -96,7 +97,9 @@ Arreglar-Potassium.exe is still included as a fallback repair app.
 ## Notes
 
 - Built for Potassium 2.7.x (UI 1.8.1). If Potassium updates its own files, the crack accepts and records the live hashes. A new `bin\\Potassium.dll` sha invalidates the auth verification until the hidden test passes again.
-- Uninstall removes the hosts block, the certificate, the in-app panel helper, the WebView2 debug policy, the PotassiumAutoPatch task and the auth state files. Potassium files are not changed.
+- **EC CA test certs**: `ca.crt` is ECDSA P-256 (664 bytes PEM, SHA-1 `7F364B715C12FBB2627ABDCC3DBAB3F8AE0638F2`). `server.crt` (1204 bytes) and `server.key` are RSA 2048 signed by it. The hidden test writes this CA into the DLL's 969-byte embedded WE1 root CA block in memory, padded with newlines to 969 bytes.
+- **Still open**: 2.7.6 protocol mismatch. After the WebSocket upgrade and token, the server sends step 1 and the DLL sends no step 2 reply (`recv_timeout`, `error_code=8`). The auth safety guard still blocks attach until the full handshake logs `auth ok`.
+- Uninstall removes the hosts block, the certificate from CurrentUser Root and LocalMachine Root, the in-app panel helper, the WebView2 debug policy, the PotassiumAutoPatch task and the auth state files. Potassium files are not changed.
 """ % version
 
 

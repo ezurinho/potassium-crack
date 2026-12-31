@@ -1,9 +1,13 @@
-"""Generate a local root CA and server certificate for the Potassium local HTTPS API.
+"""Generate a local ECDSA P-256 root CA and an RSA 2048 server certificate for
+the Potassium local HTTPS API and WSS auth.
 
 Writes four PEM files next to this script (or into --out DIR):
   ca.crt, ca.key, server.crt, server.key
 
-The server certificate carries SANs for:
+The root CA is ECDSA P-256 (prime256v1). Its PEM is 664 bytes, so it fits in the
+969-byte embedded root CA slot that the live 2.7.6 executor DLL builds in memory
+at init (see notes_v0.2.2.md). The server certificate is RSA 2048, signed by this
+EC CA, and carries SANs for:
   api.potassium.pro, files.potassium.pro, auth-3430394859384.potassium.pro,
   chat.potassium.pro, telemetry.potassium.pro, localhost, 127.0.0.1
 
@@ -61,14 +65,14 @@ def _write_private(path: Path, data: bytes) -> None:
 def _generate_with_cryptography(out_dir: Path) -> None:
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
     from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
     now = dt.datetime.now(dt.timezone.utc)
     not_before = now - dt.timedelta(days=1)
     not_after = now + dt.timedelta(days=VALID_DAYS)
 
-    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_key = ec.generate_private_key(ec.SECP256R1())
     ca_name = x509.Name(
         [
             x509.NameAttribute(NameOID.ORGANIZATION_NAME, CA_ORG),
@@ -217,19 +221,18 @@ def _generate_with_openssl(out_dir: Path) -> None:
         srv_csr = tmp_dir / "server.csr"
         srv_crt = tmp_dir / "server.crt"
 
+        _run([openssl, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(ca_key)])
         _run(
             [
                 openssl,
                 "req",
                 "-x509",
-                "-newkey",
-                "rsa:2048",
-                "-nodes",
+                "-new",
+                "-key",
+                str(ca_key),
                 "-sha256",
                 "-days",
                 str(VALID_DAYS),
-                "-keyout",
-                str(ca_key),
                 "-out",
                 str(ca_crt),
                 "-subj",
@@ -330,7 +333,9 @@ def ensure(out_dir: Path | str | None = None, force: bool = False, verbose: bool
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate local root CA and server certificate for Potassium HTTPS API.")
+    parser = argparse.ArgumentParser(
+        description="Generate local EC P-256 root CA and RSA 2048 server certificate for Potassium HTTPS API."
+    )
     parser.add_argument("--out", default=str(BASE_DIR), help="output folder (default: folder of this script)")
     parser.add_argument("--force", action="store_true", help="replace existing certificate files")
     args = parser.parse_args(argv)
@@ -345,10 +350,10 @@ def main(argv: list[str] | None = None) -> int:
     thumb = ca_thumbprint(paths["ca.crt"])
     print("")
     print("Files:")
-    print(f"  CA cert:     {paths['ca.crt']}")
-    print(f"  CA key:      {paths['ca.key']}  (keep private)")
-    print(f"  Server cert: {paths['server.crt']}")
-    print(f"  Server key:  {paths['server.key']}  (keep private)")
+    print(f"  CA cert:     {paths['ca.crt']}  (EC P-256, compact PEM)")
+    print(f"  CA key:      {paths['ca.key']}  (EC P-256, keep private)")
+    print(f"  Server cert: {paths['server.crt']}  (RSA 2048, signed by the EC CA)")
+    print(f"  Server key:  {paths['server.key']}  (RSA 2048, keep private)")
     print(f"SANs: {', '.join(DNS_NAMES)}, {', '.join(IP_ADDRESSES)}")
     print("")
     print("Trust the CA (installer, run hidden):")

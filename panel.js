@@ -213,7 +213,8 @@
       setText("v-hosts", "off \u00b7 block missing", "pc-bad");
     }
     var ca = st.ca || {};
-    setText("v-cert", ca.ok ? "trusted" : "not trusted", ca.ok ? "pc-ok" : "pc-bad");
+    if (ca.ok) setText("v-cert", "trusted", "pc-ok");
+    else setText("v-cert", "not trusted \u00b7 " + (ca.hint || ca.detail || "certificate not trusted"), "pc-bad");
     var a = st.agent || {};
     if (a.ts) {
       var aAge = a.age != null ? a.age : Math.max(0, Date.now() / 1000 - Number(a.ts)), atxt, acls = "pc-bad";
@@ -351,7 +352,7 @@
     var srv = st.server || {}, hosts = st.hosts || {}, ca = st.ca || {}, ub = st.user_bin || {};
     logLine("Local server: " + (srv.running ? "running on port " + (srv.port || 443) : "stopped"), srv.running ? "pc-ok" : "pc-bad");
     logLine("Hosts block: " + (hosts.ok ? "on" : "off"), hosts.ok ? "pc-ok" : "pc-bad");
-    logLine("Certificate: " + (ca.ok ? "trusted" : "not trusted"), ca.ok ? "pc-ok" : "pc-bad");
+    logLine("Certificate: " + (ca.ok ? (ca.detail || "trusted") : (ca.detail || "not trusted")), ca.ok ? "pc-ok" : "pc-bad");
     logLine("Local session (user.bin): " + (ub.ok ? "ok" : (ub.detail || "not valid")), ub.ok ? "pc-ok" : "pc-bad");
   }
   function logAgentSummary(a) {
@@ -387,7 +388,7 @@
           ["Potassium files", checks.files, "files missing"],
           ["File hashes", checks.hashes, "hashes changed"],
           ["Hosts block", checks.hosts, "hosts block missing or wrong"],
-          ["Local certificate", checks.ca, "certificate not trusted"],
+          ["Local certificate", checks.ca, ((st.ca || {}).hint || (st.ca || {}).detail || "certificate not trusted")],
           ["Local server", checks.server, "server not running"],
           ["Local session (user.bin)", (st.user_bin || {}).ok, "user.bin missing or invalid"]
         ];

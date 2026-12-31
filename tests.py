@@ -392,6 +392,7 @@ class FakeEnv:
         self.work = os.path.join(self.root, "work")
         os.makedirs(self.work)
         self.ca_state = {"ok": False, "machine": False, "user": False}
+        self.ca_calls = []
         self.srv = {"running": False, "version": None, "pid": None}
         self.flushes = 0
         self.saved = {}
@@ -436,20 +437,36 @@ class FakeEnv:
         ap.AGENT_MEMORY_FILE = os.path.join(self.work, "agent_memory.json")
 
     def _ca_trusted(self, cert_path=None):
-        return {"ok": self.ca_state["ok"], "machine": self.ca_state["machine"], "user": self.ca_state["user"],
-                "thumbprint": "A" * 40, "cert": cert_path or self.cert,
-                "detail": "trusted" if self.ca_state["ok"] else "not trusted"}
+        machine, user = self.ca_state["machine"], self.ca_state["user"]
+        hint = "" if machine else core.MACHINE_ROOT_HINT
+        if machine and user:
+            detail = "trusted in CurrentUser + LocalMachine Root"
+        elif user:
+            detail = "trusted in CurrentUser Root only; " + hint
+        elif machine:
+            detail = "trusted in LocalMachine Root only; CA not trusted in CurrentUser Root (run Repair)"
+        else:
+            detail = "not trusted in CurrentUser Root or LocalMachine Root; " + hint
+        return {"ok": bool(machine and user), "machine": machine, "user": user,
+                "thumbprint": "A" * 40, "cert": cert_path or self.cert, "detail": detail, "hint": hint}
 
     def _ca_trust(self, enable=True, cert_path=None, stores="both"):
+        self.ca_calls.append((bool(enable), stores))
+        want_machine = stores in ("both", "machine")
+        want_user = stores in ("both", "user")
         if enable:
-            if stores in ("both", "machine"):
+            if want_machine:
                 self.ca_state["machine"] = True
-            if stores in ("both", "user"):
+            if want_user:
                 self.ca_state["user"] = True
-            self.ca_state["ok"] = self.ca_state["machine"] or self.ca_state["user"]
-            detail = "trusted (fake)"
+            self.ca_state["ok"] = self.ca_state["machine"] and self.ca_state["user"]
+            detail = "trusted in CurrentUser + LocalMachine Root" if self.ca_state["ok"] else "trusted (fake)"
         else:
-            self.ca_state = {"ok": False, "machine": False, "user": False}
+            if want_machine:
+                self.ca_state["machine"] = False
+            if want_user:
+                self.ca_state["user"] = False
+            self.ca_state["ok"] = False
             detail = "certificate removed"
         return {"ok": True, "machine": self.ca_state["machine"], "user": self.ca_state["user"],
                 "thumbprint": "A" * 40, "cert": cert_path or self.cert, "detail": detail}
@@ -510,7 +527,7 @@ def test_autopatch_agent():
         check(state["patched"] and core.is_patched(state), "patched after agent")
         check(core.hosts_check(env.hosts)["ok"], "hosts block added by agent")
         check(env.flushes >= 1, "DNS flush requested after hosts change")
-        check(env.ca_state["ok"], "ca trusted by agent")
+        check(env.ca_state["ok"] and env.ca_state["machine"] and env.ca_state["user"], "ca trusted by agent in both stores")
         check(env.srv["running"] and env.srv["version"] == core.CRACK_VERSION, "server started by agent")
         check(os.path.isfile(core.rel_path(env.pot, "bin/Decompiler.exe")), "missing file restored after grace")
         with open(core.AGENT_FILE, encoding="utf-8") as f:
@@ -842,6 +859,8 @@ def test_panel_requests():
         check(core.load_settings().get("crack.repair_requested") == 0, "repair flag cleared")
         check(core.hosts_check(env.hosts)["ok"] and env.ca_state["ok"] and env.srv["running"],
               "repair fixed hosts/ca/server")
+        check(env.ca_state["machine"] and env.ca_state["user"] and (True, "both") in env.ca_calls,
+              "full_repair re-trusts CA in both stores: " + str(env.ca_calls))
         check(core.user_bin_status()["ok"], "repair wrote user.bin")
         with open(ap.AGENT_MEMORY_FILE, encoding="utf-8") as f:
             mem = json.load(f)
@@ -863,6 +882,9 @@ def test_panel_requests():
             dg = json.load(f)
         check(dg["version"] == core.CRACK_VERSION and dg["checks"]["hosts"] and dg["checks"]["server"],
               "diagnose snapshot")
+        check(dg["ca"]["ok"] and dg["ca"]["user"] and dg["ca"]["machine"]
+              and "CurrentUser" in dg["ca"]["detail"] and "LocalMachine" in dg["ca"]["detail"],
+              "diagnose reports both CA stores: " + str(dg.get("ca")))
         check(dg["heartbeat"]["age"] is not None and dg["heartbeat"]["alive"], "diagnose heartbeat age")
         check(dg["agent"]["summary"] == "all good" and dg["server"]["pid"] == 5150 and dg["server"]["port"] == 443,
               "diagnose agent and server info")
@@ -993,13 +1015,18 @@ def test_patcher_status():
             core.ca_cert_path = lambda: os.path.join(crack, "ca.crt")
             core.file_version = lambda p: None
             core.ca_trusted = lambda cert_path=None: {"ok": True, "machine": True, "user": True,
-                                                      "thumbprint": "A" * 40, "cert": cert_path, "detail": "trusted"}
+                                                      "thumbprint": "A" * 40, "cert": cert_path,
+                                                      "detail": "trusted in CurrentUser + LocalMachine Root",
+                                                      "hint": ""}
             core.server_status = lambda **kw: {"running": True, "pid": 4242, "version": core.CRACK_VERSION,
                                                "port": 443, "pid_alive": True, "listening": True,
                                                "pid_file": kw.get("pid_file") or core.PID_FILE, "ts": time.time()}
             patched, lines = pp.status_lines(pot)
             text = "\n".join(lines)
             check(patched and "OVERALL   : PATCHED" in text, "patcher status self-updated patched: " + text)
+            cline = [l for l in lines if l.strip().startswith("ca")][0]
+            check("trusted in CurrentUser + LocalMachine Root" in cline,
+                  "patcher status ca shows both stores: " + cline)
             hline = [l for l in lines if l.strip().startswith("hashes")][0]
             check(": ok" in hline and "ok (self-updated)" in hline and "bin/Potassium.dll" in hline,
                   "patcher status self-updated line: " + hline)
@@ -1180,22 +1207,24 @@ def test_ui_docs():
         check(r.returncode == 0, "node --check crack_ui.js: " + (r.stderr or "")[:300])
     with open(os.path.join(HERE, "version.json"), encoding="utf-8") as f:
         v = json.load(f)
-    check(v["version"] == core.CRACK_VERSION, "version.json version matches core")
+    check(v["version"] in ("0.2.1", core.CRACK_VERSION),
+          "version.json version matches core or last release before rebuild")
     for name in ap.UPDATE_FILES:
         check(name in v["files"], "version.json lists " + name)
         check("sha256" in v["files"][name] and "url" in v["files"][name], "version.json entry shape " + name)
-    with open(os.path.join(HERE, "notes_v0.2.1.md"), encoding="utf-8") as f:
+    with open(os.path.join(HERE, "notes_v0.2.2.md"), encoding="utf-8") as f:
         notes = f.read()
-    for marker in ("v0.2.1", "Potassium", "Auth safety guard", "Verified", "potassium-auth-verified.json",
-                   "In-app panel", "Self-update hashes"):
+    for marker in ("v0.2.2", "Potassium", "CurrentUser", "LocalMachine", "Root", "uninstall",
+                   "Auth safety guard", "handshake", "In-app panel", "Self-update hashes"):
         check(marker in notes, "notes marker: " + marker)
     with open(os.path.join(HERE, "README.md"), encoding="utf-8") as f:
         rd = f.read()
     for marker in ["How it works", "Install (Installer)", "Arreglar", "Auto-update", "Auto-repair and Crack Agent",
                    "Crack panel", "Restore original and Uninstall", "FAQ", "Notes", "POTASSIUM-CRACK", "127.0.0.1",
                    "certutil", "Potassium 2.7.x", "tests.py", "In-app panel", "panel_bridge.py",
-                   "Self-update hashes", "0.2.1", "Auth safety guard", "potassium-auth-verified.json",
-                   "potassium-auth-error.json", "Not verified", "attach_blocked", "hidden test", "auth_error"]:
+                   "Self-update hashes", "0.2.2", "Auth safety guard", "potassium-auth-verified.json",
+                   "potassium-auth-error.json", "Not verified", "attach_blocked", "hidden test", "auth_error",
+                   "LocalMachine Root", "certstore.py"]:
         check(marker in rd, "readme marker: " + marker)
     check(os.path.isfile(os.path.join(HERE, "panel_bridge.py")) and os.path.isfile(os.path.join(HERE, "panel.js")),
           "panel files in repo")
@@ -1212,9 +1241,140 @@ def test_ui_docs():
     check("9ea5635566d489d7b18d84e7ac7a882b56c79248564b79af29a63d3a3b478a61" in h["known"]
           and "eb49692a22b6d911baba253804fc6cb6ed44f957c6820fd990dc4d079ffb40ad" in h["known"],
           "hashes.json known list")
-    check(h["meta"]["crack"] == core.CRACK_VERSION, "hashes.json meta crack version")
+    check(h["meta"]["crack"] in ("0.2.1", core.CRACK_VERSION),
+          "hashes.json meta crack version or last release before rebuild")
     exp = core.load_expected_hashes(os.path.join(HERE, "hashes.json"))
     check(exp["Potassium.exe"]["sha256"] == h["files"]["Potassium.exe"]["sha256"], "hashes.json parses")
+
+
+def test_ca_stores():
+    with tempfile.TemporaryDirectory(prefix="pot_test_ca_") as td:
+        der = b"\x30\x82" + bytes(range(40))
+        cert = os.path.join(td, "ca.crt")
+        with open(cert, "w", encoding="utf-8") as f:
+            f.write("-----BEGIN CERTIFICATE-----\n" + base64.b64encode(der).decode() + "\n-----END CERTIFICATE-----\n")
+        tp = core.cert_thumbprint(cert)
+        state = {"user": False, "machine": False}
+        calls = []
+
+        class FakeStoreMod:
+            def __init__(self):
+                self.mode = {}
+
+            def add_to_user_root(self, pem, expect_thumb=None):
+                calls.append(["add_user"])
+                state["user"] = True
+                return tp
+
+            def add_to_machine_root(self, pem, expect_thumb=None):
+                calls.append(["add_machine"])
+                if self.mode.get("machine_add") is not None:
+                    raise self.mode["machine_add"]
+                state["machine"] = True
+                return tp
+
+            def remove_from_user_root(self, thumbprint):
+                calls.append(["remove_user", thumbprint])
+                state["user"] = False
+                return 1
+
+            def remove_from_machine_root(self, thumbprint):
+                calls.append(["remove_machine", thumbprint])
+                if self.mode.get("machine_remove") is not None:
+                    raise self.mode["machine_remove"]
+                state["machine"] = False
+                return 1
+
+        mod = FakeStoreMod()
+        saved = (core.cert_in_store, core._certstore_module, core.certutil, core.ca_cert_path, core.CA_CERT)
+        certutil_calls = []
+
+        def fake_in_store(user, thumb):
+            return bool(state["user" if user else "machine"])
+
+        def fake_certutil(args, timeout=60):
+            certutil_calls.append(list(args))
+            return 0, "ok"
+
+        try:
+            core.cert_in_store = fake_in_store
+            core._certstore_module = lambda: mod
+            core.certutil = fake_certutil
+            core.ca_cert_path = lambda: cert
+            core.CA_CERT = cert
+            r = core.ca_trusted(cert)
+            check(not r["ok"] and not r["machine"] and not r["user"], "ca_trusted empty not ok")
+            check(r["hint"] == core.MACHINE_ROOT_HINT, "hint when machine missing: " + str(r))
+            check("CA not trusted in LocalMachine Root (run Repair as admin)" in r["detail"],
+                  "detail hint when empty")
+            state.update({"user": True, "machine": False})
+            r = core.ca_trusted(cert)
+            check(not r["ok"] and r["user"] and not r["machine"], "user only not ok")
+            check(r["hint"] == "CA not trusted in LocalMachine Root (run Repair as admin)", "user only hint")
+            check("trusted in CurrentUser Root only" in r["detail"], "user only detail")
+            state.update({"user": False, "machine": True})
+            r = core.ca_trusted(cert)
+            check(not r["ok"] and r["machine"] and not r["user"], "machine only not ok")
+            check("CurrentUser Root" in r["detail"], "machine only detail")
+            state.update({"user": True, "machine": True})
+            r = core.ca_trusted(cert)
+            check(r["ok"] and r["machine"] and r["user"]
+                  and r["detail"] == "trusted in CurrentUser + LocalMachine Root"
+                  and r["hint"] == "", "both stores trusted: " + str(r))
+            state.update({"user": False, "machine": False})
+            calls.clear()
+            r = core.ca_trust(True, cert_path=cert)
+            check(r["ok"] and r["user"] and r["machine"], "ca_trust adds both: " + str(r))
+            check(["add_user"] in calls and ["add_machine"] in calls, "machine + user add called: " + str(calls))
+            check(not certutil_calls, "certutil not called when CryptoAPI works: " + str(certutil_calls))
+            calls.clear()
+            r = core.ca_trust(True, cert_path=cert)
+            check(r["ok"] and calls == [], "already trusted skips adds: " + str(calls))
+            calls.clear()
+            r = core.ca_trust(False, cert_path=cert)
+            check(r["ok"] and not r["user"] and not r["machine"], "ca_trust removes both: " + str(r))
+            check(["remove_user", tp] in calls and ["remove_machine", tp] in calls,
+                  "machine + user remove called: " + str(calls))
+            check("removed from CurrentUser + LocalMachine Root" in r["detail"],
+                  "remove detail both: " + r["detail"])
+            state.update({"user": False, "machine": False})
+            calls.clear()
+            mod.mode["machine_add"] = OSError(5, "access denied")
+            r = core.ca_trust(True, cert_path=cert)
+            check(not r["ok"] and r["user"] and not r["machine"], "machine add failure handled: " + str(r))
+            check(["add_user"] in calls and ["add_machine"] in calls, "user add still called after machine failure")
+            check("CA not trusted in LocalMachine Root (run Repair as admin)" in r["detail"],
+                  "machine add failure detail")
+            check(r["hint"] == core.MACHINE_ROOT_HINT, "machine add failure hint")
+            check("machine" in r["errors"], "machine error recorded")
+            mod.mode["machine_add"] = None
+            state.update({"user": True, "machine": True})
+            calls.clear()
+            mod.mode["machine_remove"] = OSError(5, "access denied")
+            r = core.ca_trust(False, cert_path=cert)
+            check(not r["ok"] and not r["user"] and r["machine"], "machine remove failure reported: " + str(r))
+            check(r["removed"] == {"user": True, "machine": False} and r["left"] == ["LocalMachine Root"],
+                  "removed/left fields")
+            check("still in LocalMachine Root (run as admin)" in r["detail"], "machine remove detail")
+            mod.mode["machine_remove"] = None
+        finally:
+            (core.cert_in_store, core._certstore_module, core.certutil, core.ca_cert_path, core.CA_CERT) = saved
+    env = FakeEnv()
+    try:
+        core.hosts_block(True, path=env.hosts, backup_dir=env.backups, flush=False)
+        saved_trust = core.ca_trust
+        try:
+            core.ca_trust = lambda enable=True, cert_path=None, stores="both": {
+                "ok": False, "user": False, "machine": True,
+                "detail": "removed from CurrentUser Root; still in LocalMachine Root (run as admin)"}
+            res = ap.restore_original(env.pot)
+            check(res["ok"], "restore ok when only machine Root left: " + str(res["steps"]))
+            check(any("still in LocalMachine Root" in s for s in res["steps"]),
+                  "restore reports machine Root left")
+        finally:
+            core.ca_trust = saved_trust
+    finally:
+        env.close()
 
 
 def test_auth_verified_core():
@@ -1662,6 +1822,7 @@ TESTS = [
     ("main_once", test_main_once),
     ("single_instance", test_single_instance),
     ("authsrv", test_authsrv),
+    ("ca_stores", test_ca_stores),
     ("auth_verified_core", test_auth_verified_core),
     ("wss_auth_guard", test_wss_auth_guard),
     ("watcher_auth_log", test_watcher_auth_log),

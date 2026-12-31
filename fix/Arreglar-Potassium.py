@@ -4,7 +4,7 @@
 Uses the same repair sequence as the Installer Repair button and --repair:
 copies missing runtime files (never downgrades a newer crack), re-adds the
 single auth-host POTASSIUM-CRACK hosts block, trusts the local CA in
-CurrentUser Root, writes a fresh fake user.bin, starts the local auth server
+CurrentUser Root and LocalMachine Root, writes a fresh fake user.bin, starts the local auth server
 and the watcher, then prints a clear OK/BAD diagnose.
 
 Modes:

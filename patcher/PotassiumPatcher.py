@@ -27,12 +27,12 @@ import potassium_core as core
 
 VERSION = core.CRACK_VERSION
 REPO_FILES = ["potassium_core.py", "potassium_autopatch.py", "authsrv.py", "hashes.json", "crack_ui.js",
-              "panel_bridge.py", "panel.js"]
+              "panel_bridge.py", "panel.js", "certstore.py"]
 WINREG = None
 HTTPS_FILES = ["api_server.py", "certs.py", "ca.crt", "ca.key", "server.crt", "server.key"]
 WSS_FILES = ["wss_auth.py", "static_key.json"]
 REQUIRED = {"potassium_core.py", "potassium_autopatch.py", "authsrv.py", "hashes.json",
-            "api_server.py", "certs.py", "ca.crt", "server.crt", "server.key",
+            "api_server.py", "certs.py", "certstore.py", "ca.crt", "server.crt", "server.key",
             "wss_auth.py", "static_key.json"}
 
 
@@ -305,24 +305,23 @@ def _finish_apply(steps, pot_dir, silent, log):
 
 
 def remove_ca():
-    """Remove the local CA from CurrentUser Root (and machine Root when admin)."""
+    """Remove the local CA from CurrentUser Root and LocalMachine Root (silent, best effort)."""
     cert = core.ca_cert_path()
     if not cert or not os.path.isfile(cert):
         return {"ok": True, "detail": "no local certificate found"}
     tp = core.cert_thumbprint(cert)
     if not tp:
         return {"ok": True, "detail": "no local certificate thumbprint"}
-    core.certutil(["-user", "-delstore", "Root", tp])
-    core.certutil(["-delstore", "Root", tp])
-    res = core.ca_trusted(cert)
+    res = core.ca_trust(False, cert_path=cert)
     ok = not res.get("user")
-    if ok and not res.get("machine"):
-        detail = "certificate removed from CurrentUser Root"
-    elif ok:
-        detail = "removed from CurrentUser Root (still in machine Root: run as admin)"
-    else:
-        detail = "certificate is still trusted in CurrentUser Root"
-    return {"ok": ok, "detail": detail}
+    detail = res.get("detail") or ""
+    if not ok:
+        detail = "certificate is still trusted in CurrentUser Root" + (
+            " + LocalMachine Root" if res.get("machine") else "")
+    elif not detail:
+        detail = "certificate removed from CurrentUser Root" if not res.get("machine") else (
+            "removed from CurrentUser Root; still in LocalMachine Root (run as admin)")
+    return {"ok": ok, "detail": detail, "user": bool(res.get("user")), "machine": bool(res.get("machine"))}
 
 
 def remove_crack_folder():
@@ -424,14 +423,23 @@ def uninstall_crack(pot_dir, log=print, silent=False):
         ca = rep.get("ca") or {}
         ub = core.user_bin_status()
         bits = []
+        notes = []
         if hosts.get("present") or hosts.get("mapped") or hosts.get("stale"):
             bits.append("hosts block still there")
         if ca.get("user"):
-            bits.append("certificate still trusted")
+            bits.append("certificate still trusted in CurrentUser Root")
+        if ca.get("machine"):
+            notes.append("certificate still in LocalMachine Root (run as admin)")
         if ub["exists"] and (ub.get("username") or "").lower() == core.FAKE_USERNAME:
             bits.append("fake user.bin still there")
         ok = not bits
-        return {"ok": ok, "detail": "crack off, Potassium files untouched" if ok else "; ".join(bits)}
+        if ok:
+            detail = "crack off, Potassium files untouched"
+            if notes:
+                detail += "; " + "; ".join(notes)
+        else:
+            detail = "; ".join(bits)
+        return {"ok": ok, "detail": detail}
 
     add(10, "Verify", do_verify)
     failed = [s for s in steps if not s["ok"]]
