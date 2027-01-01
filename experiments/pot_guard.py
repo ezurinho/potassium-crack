@@ -22,6 +22,7 @@ import ctypes.wintypes as wt
 import os
 import struct
 import sys
+import threading
 import time
 
 FNV_RVA = 0x114A10
@@ -188,6 +189,17 @@ def patch_ca(hproc, ca_pem):
     return False
 
 
+def _ca_worker(hproc, ca_pem, deadline):
+    tries = 0
+    while time.time() < deadline:
+        tries += 1
+        if patch_ca(hproc, ca_pem):
+            log("ca patched after %d tries" % tries)
+            return
+        time.sleep(0.15)
+    log("ca not patched after %d tries" % tries)
+
+
 def write_key(path, key):
     tmp = path + ".tmp"
     with open(tmp, "wb") as f:
@@ -229,8 +241,7 @@ def main():
     base = 0
     patched = False
     key_written = False
-    ca_done = False
-    ca_next = 0.0
+    ca_thread = None
     try:
         while time.time() < deadline and not key_written:
             if k32.WaitForDebugEvent(ctypes.byref(ev), 50):
@@ -268,11 +279,9 @@ def main():
                 ok2 = wr(hproc, base + GATE_RVA, struct.pack("<d", GATE_VALUE))
                 patched = bool(ok1 and ok2)
                 log("patched fnv=%s gate=%s orig=%s" % (ok1, ok2, orig.hex() if orig else "?"))
-            if patched and ca_pem and not ca_done and time.time() >= ca_next:
-                ca_done = patch_ca(hproc, ca_pem)
-                ca_next = time.time() + 0.5
-                if not ca_done:
-                    log("ca block not found yet")
+            if patched and ca_pem and ca_thread is None:
+                ca_thread = threading.Thread(target=_ca_worker, args=(hproc, ca_pem, deadline), daemon=True)
+                ca_thread.start()
             if patched:
                 hdr = rd(hproc, base + KEY_PTR_RVA, 16)
                 if hdr:

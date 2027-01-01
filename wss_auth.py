@@ -716,7 +716,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--handshake-timeout", type=float, default=15.0, help="seconds to wait for each client step")
     parser.add_argument("--rsa-bits", type=int, default=2048, help="RSA key size for the handshake (default 2048)")
     direct_env = os.environ.get("POTASSIUM_CRACK_DIRECT_KEY") or ""
-    parser.add_argument("--direct-unlock-key-file", type=Path, default=(Path(direct_env) if direct_env else None), help="2.7.6 experiment: send the unlock with this session key file instead of the 1.8.0 handshake (or env POTASSIUM_CRACK_DIRECT_KEY)")
+    if not direct_env and (SCRIPT_DIR / "direct_mode.flag").exists():
+        direct_env = str(SCRIPT_DIR / "direct_key.bin")
+    parser.add_argument("--direct-unlock-key-file", type=Path, default=(Path(direct_env) if direct_env else None), help="2.7.6 experiment: send the unlock with this session key file instead of the 1.8.0 handshake (or env POTASSIUM_CRACK_DIRECT_KEY, or direct_mode.flag next to this file)")
     parser.add_argument("--self-signed", action="store_true", help="create a self-signed test cert if missing")
     parser.add_argument("--quiet", action="store_true", help="write only to the log file, not stderr")
     args = parser.parse_args(argv)
