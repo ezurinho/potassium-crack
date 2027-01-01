@@ -1065,6 +1065,42 @@ def pid_alive(pid):
         return False
 
 
+def pid_create_time(pid):
+    """Process start time as epoch seconds, or 0 when unknown."""
+    if os.name != "nt":
+        return 0.0
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, int(pid))
+        if not h:
+            return 0.0
+        try:
+            c, e, kt, ut = (ctypes.c_ulonglong() for _ in range(4))
+            ok = k32.GetProcessTimes(ctypes.c_void_p(h), ctypes.byref(c), ctypes.byref(e),
+                                     ctypes.byref(kt), ctypes.byref(ut))
+            if not ok:
+                return 0.0
+            return (c.value - 116444736000000000) / 10000000.0
+        finally:
+            k32.CloseHandle(ctypes.c_void_p(h))
+    except Exception:
+        return 0.0
+
+
+def pid_same_as(pid, ts, window=45.0):
+    """True when pid is alive and started close to ts (so a reused pid does not match)."""
+    if not pid_alive(pid):
+        return False
+    created = pid_create_time(pid)
+    if not created:
+        return True
+    try:
+        return abs(created - float(ts)) <= window
+    except Exception:
+        return True
+
+
 def pid_name(pid):
     if os.name != "nt":
         return ""

@@ -1997,6 +1997,79 @@ def test_panel_v024():
                     os.environ[k] = v
 
 
+def test_stale_pid():
+    import panel_bridge as pb
+    env = FakeEnv()
+    saved = (ap._spawn_hidden, core.pythonw_exe, core.pid_alive, core.pid_name)
+    child = None
+    try:
+        mypid = os.getpid()
+        now = time.time()
+        created = core.pid_create_time(mypid)
+        check(created > 0 and abs(created - now) < 120, "pid_create_time for self: %s" % created)
+        check(core.pid_same_as(mypid, now) is True, "pid_same_as accepts fresh ts")
+        check(core.pid_same_as(mypid, now - 3600) is False, "pid_same_as rejects stale ts")
+        check(core.pid_same_as(mypid, 0) is False, "pid_same_as rejects ts=0")
+        dead = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=core.NO_WINDOW)
+        dead.wait(timeout=30)
+        check(core.pid_same_as(dead.pid, now) is False, "pid_same_as rejects dead pid")
+        check(pb.pid_same_as(mypid, now) is True and pb.pid_same_as(mypid, now - 3600) is False,
+              "panel_bridge.pid_same_as mirrors core")
+
+        pid_file = os.path.join(env.cfg, "potassium-panel.pid")
+        with open(pid_file, "w", encoding="utf-8") as f:
+            json.dump({"pid": mypid, "ts": now - 7200, "version": "0.2.4"}, f)
+        core.pid_name = lambda pid: "pythonw.exe" if int(pid) == mypid else ""
+        check(not ap.panel_running(), "stale ts pid file is not panel running")
+        spawned = []
+
+        class FakeProc:
+            pid = 23456
+
+        def fake_spawn(cmd, cwd=None):
+            spawned.append(list(cmd))
+            return FakeProc()
+
+        ap._spawn_hidden = fake_spawn
+        core.pythonw_exe = lambda: "pythonw.exe"
+        script = os.path.join(env.work, "panel_bridge.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write("# fake bridge\n")
+        res = ap.ensure_panel_bridge(env.pot)
+        check(res["ok"] and res["started"] and len(spawned) == 1, "stale pid file: bridge respawned")
+        check(not os.path.exists(pid_file), "stale pid file removed before spawn")
+        with open(pid_file, "w", encoding="utf-8") as f:
+            json.dump({"pid": mypid, "ts": now, "version": "0.2.4"}, f)
+        check(ap.panel_running(), "fresh pid file is panel running")
+        res2 = ap.ensure_panel_bridge(env.pot)
+        check(res2["ok"] and not res2["started"] and len(spawned) == 1, "fresh pid file: not respawned")
+
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                                 creationflags=core.NO_WINDOW)
+        opts = pb.parse_args(["--config-dir", env.cfg, "--pot-dir", env.pot, "--no-cdp", "--no-spawn",
+                              "--port", "0"])
+        with open(pid_file, "w", encoding="utf-8") as f:
+            json.dump({"pid": child.pid, "ts": now - 7200, "version": "0.2.4"}, f)
+        bridge = pb.Bridge(opts)
+        httpd = bridge.start()
+        check(not bridge._already_running and httpd is not None, "stale pid does not block panel start")
+        if httpd is not None:
+            bridge.cleanup()
+            httpd.server_close()
+        with open(pid_file, "w", encoding="utf-8") as f:
+            json.dump({"pid": child.pid, "ts": time.time(), "version": "0.2.4"}, f)
+        bridge2 = pb.Bridge(opts)
+        check(bridge2.start() is None and bridge2._already_running, "live fresh pid blocks duplicate panel")
+        child.kill()
+        child.wait(timeout=30)
+        child = None
+    finally:
+        if child is not None:
+            child.kill()
+        ap._spawn_hidden, core.pythonw_exe, core.pid_alive, core.pid_name = saved
+        env.close()
+
+
 TESTS = [
     ("hosts_text", test_hosts_text),
     ("hosts_file", test_hosts_file),
@@ -2006,6 +2079,7 @@ TESTS = [
     ("autopatch_requests", test_autopatch_requests),
     ("app_updated_agent", test_app_updated_agent),
     ("panel_bridge_ensure", test_panel_bridge_ensure),
+    ("stale_pid", test_stale_pid),
     ("panel_requests", test_panel_requests),
     ("patcher_status", test_patcher_status),
     ("restart_server", test_restart_server),

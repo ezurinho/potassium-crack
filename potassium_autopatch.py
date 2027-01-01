@@ -472,8 +472,12 @@ def restore_original(pot_dir):
 
 def panel_running():
     info = core.read_json(_panel_pid_file(), {})
-    pid = info.get("pid") if isinstance(info, dict) else None
+    if not isinstance(info, dict):
+        return False
+    pid = info.get("pid")
     if not pid or not core.pid_alive(pid):
+        return False
+    if not core.pid_same_as(pid, info.get("ts") or 0):
         return False
     return "python" in (core.pid_name(pid) or "").lower()
 
@@ -488,6 +492,11 @@ def ensure_panel_bridge(pot_dir=None):
     """Start panel_bridge.py hidden (pythonw) when it is not running."""
     if panel_running():
         return {"ok": True, "started": False, "detail": "panel bridge already running"}
+    try:
+        if os.path.isfile(_panel_pid_file()):
+            os.remove(_panel_pid_file())
+    except OSError:
+        pass
     script = _panel_script()
     if not os.path.isfile(script):
         return {"ok": False, "started": False, "detail": "panel_bridge.py not found in %s" % WORK}
