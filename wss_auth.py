@@ -265,7 +265,9 @@ class AuthServer:
         log: StepLog,
         keepalive_interval: float,
         handshake_timeout: float,
+        direct_key_file: Path | None = None,
     ) -> None:
+        self.direct_key_file = direct_key_file
         self.private_key = private_key
         self.spki_der = private_key.public_key().public_bytes(
             serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
@@ -309,6 +311,9 @@ class AuthServer:
         session_key: bytes | None = None
         conn_state: dict = {"session_key": None}
         try:
+            if self.direct_key_file is not None:
+                await self._direct_unlock(ws, conn_id, log)
+                return
             session_key = await self._run_handshake(ws, conn_id, log, conn_state)
             await self._post_auth_loop(ws, conn_id, log, session_key)
         except HandshakeError as err:
@@ -321,6 +326,47 @@ class AuthServer:
             log.write(conn_id, f"exception type={type(exc).__name__} error_code=9")
             await self._send_error(ws, conn_id, log, conn_state["session_key"], 9)
             await self._close_ws(ws, conn_id, log, 1000, "auth error")
+
+    async def _wait_direct_key(self, conn_id: int, log: StepLog) -> bytes | None:
+        deadline = asyncio.get_running_loop().time() + self.handshake_timeout
+        log.write(conn_id, "direct_unlock=1 waiting_key=1")
+        while asyncio.get_running_loop().time() < deadline:
+            try:
+                if self.direct_key_file.exists():
+                    raw = self.direct_key_file.read_bytes()
+                    if len(raw) >= 32 and any(raw[:32]):
+                        return raw[:32]
+            except OSError:
+                pass
+            await asyncio.sleep(0.05)
+        return None
+
+    async def _direct_unlock(self, ws, conn_id: int, log: StepLog) -> None:
+        key = await self._wait_direct_key(conn_id, log)
+        if key is None:
+            log.write(conn_id, "direct_unlock=0 reason=no_key")
+            raise HandshakeError(8, "no_direct_key")
+        inner = encrypt_envelope(key, self.payload)
+        obj = {"iv": "", "type": TYPE_SERVER_UNLOCK, "data": {"a": inner}}
+        wire = encode_json(obj)
+        await ws.send(wire)
+        log.write(
+            conn_id,
+            "send step=1 type=%s plaintext=1 dummy_iv=1 direct=1 inner_key=session "
+            "payload_bytes=%d inner_cipher_bytes=%d bytes=%d"
+            % (TYPE_SERVER_UNLOCK, len(self.payload), len(inner["message"]), len(wire)),
+        )
+        log.write(conn_id, "auth_complete=1")
+        log.write(conn_id, f"auth ok step=direct_unlock conn={conn_id}")
+        while True:
+            try:
+                raw = await ws.recv()
+            except ConnectionClosed:
+                log.write(conn_id, "close code=unknown")
+                return
+            except Exception:
+                return
+            log.write(conn_id, f"recv after_direct_unlock bytes={len(raw) if hasattr(raw, '__len__') else 0}")
 
     async def _run_handshake(self, ws, conn_id: int, log: StepLog, conn_state: dict) -> bytes:
         # Step 1: plaintext JSON with a dummy iv key, carrying the RSA SPKI key.
@@ -669,6 +715,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--keepalive-interval", type=float, default=20.0, help="seconds between keepalives (must be < 65)")
     parser.add_argument("--handshake-timeout", type=float, default=15.0, help="seconds to wait for each client step")
     parser.add_argument("--rsa-bits", type=int, default=2048, help="RSA key size for the handshake (default 2048)")
+    direct_env = os.environ.get("POTASSIUM_CRACK_DIRECT_KEY") or ""
+    parser.add_argument("--direct-unlock-key-file", type=Path, default=(Path(direct_env) if direct_env else None), help="2.7.6 experiment: send the unlock with this session key file instead of the 1.8.0 handshake (or env POTASSIUM_CRACK_DIRECT_KEY)")
     parser.add_argument("--self-signed", action="store_true", help="create a self-signed test cert if missing")
     parser.add_argument("--quiet", action="store_true", help="write only to the log file, not stderr")
     args = parser.parse_args(argv)
@@ -718,6 +766,7 @@ async def run_server(args: argparse.Namespace) -> None:
         log=log,
         keepalive_interval=args.keepalive_interval,
         handshake_timeout=args.handshake_timeout,
+        direct_key_file=args.direct_unlock_key_file,
     )
 
     async with serve(
