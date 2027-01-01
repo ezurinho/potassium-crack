@@ -1,57 +1,59 @@
 /*__POTASSIUM_CRACK_PANEL__*/
-/* Potassium Crack panel: floating button + panel inside the Potassium window.
-   Injected by panel_bridge.py (WebView2 CDP). Plain JS, no framework. */
+/* Potassium Crack panel: same panel layout and buttons as the other crack,
+   backed by the hidden panel helper on 127.0.0.1:18445. Injected by panel_bridge.py (WebView2 CDP). */
 (function () {
   if (window.__pcPanel || window.__pcPanelLoading) return;
   window.__pcPanelLoading = true;
 
-  var VERSION = "0.1.0";
+  var VERSION = "0.2.4";
   var API = window.__PC_API__ || "http://127.0.0.1:18445";
   var POLL_MS = 2000;
-  var S = { status: null, down: false, busy: false, open: false, timer: null };
+  var S = { status: null, down: false, busy: false, open: false, timer: null, version: VERSION, newer: "" };
 
   var CSS = [
-    "#pc-fab{position:fixed;right:14px;bottom:44px;z-index:2147482000;display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 12px 0 10px;border-radius:999px;border:1px solid var(--border,#2a2f3a);background:var(--bg-elevated,#1c1f26);color:var(--text-muted,#9aa3b2);font:600 11.5px var(--font-sans,'Segoe UI',system-ui,sans-serif);letter-spacing:.01em;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.28);transition:color .15s,border-color .15s,transform .15s,background .15s}",
-    "#pc-fab:hover{color:var(--text,#f3f4f6);border-color:var(--border-strong,#3a4150);background:var(--bg-hover,#1e222b);transform:translateY(-1px)}",
+    "#pc-fab{position:fixed;right:14px;bottom:44px;z-index:2147482000;display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:999px;border:1px solid var(--border,#2a2f3a);background:var(--bg-elevated,#1c1f26);color:var(--text-muted,#9aa3b2);font:500 11px var(--font-sans,'Segoe UI',system-ui,sans-serif);cursor:pointer}",
+    "#pc-fab:hover{color:var(--text,#f3f4f6);border-color:var(--border-strong,#3a4150)}",
+    "#pc-fab .pc-dot{width:6px;height:6px;border-radius:50%;background:var(--ok,#22c55e);display:none}",
+    "#pc-fab.pc-newer .pc-dot{display:inline-block;background:var(--warn,#f59e0b)}",
     "#pc-fab:focus-visible,#pc-panel button:focus-visible{outline:2px solid var(--accent,#8b5cf6);outline-offset:2px}",
-    "#pc-fab .pc-dot{width:7px;height:7px;border-radius:50%;background:linear-gradient(135deg,var(--accent,#8b5cf6),#4f46e5);box-shadow:0 0 0 3px rgba(139,92,246,.16)}",
-    "#pc-panel{position:fixed;right:14px;bottom:84px;z-index:2147482001;width:408px;max-width:calc(100vw - 28px);max-height:calc(100vh - 104px);display:flex;flex-direction:column;border-radius:16px;border:1px solid var(--border,#2a2f3a);background:var(--bg-panel,#14161c);color:var(--text,#f3f4f6);overflow:hidden;font:400 13px/1.4 var(--font-sans,'Segoe UI',system-ui,sans-serif);box-shadow:0 24px 60px rgba(0,0,0,.5);animation:pc-in .16s ease-out}",
+    "#pc-panel{position:fixed;right:14px;bottom:80px;z-index:2147482001;width:520px;max-width:94vw;max-height:calc(100vh - 104px);display:flex;flex-direction:column;border-radius:16px;border:1px solid var(--border,#2a2f3a);background:var(--bg-panel,#14161c);color:var(--text,#f3f4f6);overflow:hidden;font:400 13px/1.4 var(--font-sans,'Segoe UI',system-ui,sans-serif);box-shadow:0 24px 60px rgba(0,0,0,.5);animation:pc-in .16s ease-out}",
     "#pc-panel[hidden]{display:none}",
     "@keyframes pc-in{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:none}}",
-    "@media (prefers-reduced-motion:reduce){#pc-panel{animation:none}#pc-fab{transition:none}}",
-    ".pc-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px 12px;border-bottom:1px solid var(--border,#2a2f3a)}",
-    ".pc-brand{display:flex;align-items:center;gap:10px;min-width:0}",
-    ".pc-badge{display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,var(--accent,#8b5cf6),#4f46e5);color:var(--on-accent,#fff);font:700 14px var(--font-sans,'Segoe UI',system-ui,sans-serif);flex-shrink:0}",
+    "@media (prefers-reduced-motion:reduce){#pc-panel{animation:none}}",
+    ".pc-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 18px 12px;border-bottom:1px solid var(--border,#2a2f3a)}",
     ".pc-title{font-size:15px;font-weight:600;line-height:1.15}",
     ".pc-sub{font-size:11px;color:var(--text-muted,#9aa3b2);margin-top:2px}",
     ".pc-x{display:grid;place-items:center;width:26px;height:26px;border-radius:7px;border:0;background:transparent;color:var(--text-muted,#9aa3b2);cursor:pointer;font-size:13px}",
     ".pc-x:hover{background:var(--bg-hover,#1e222b);color:var(--text,#f3f4f6)}",
-    ".pc-body{padding:12px 16px 16px;overflow:auto;display:flex;flex-direction:column;gap:10px}",
+    ".pc-body{padding:14px 18px 18px;overflow:auto;display:flex;flex-direction:column;gap:12px}",
     ".pc-down{padding:7px 10px;border-radius:8px;border:1px solid rgba(245,158,11,.35);background:rgba(245,158,11,.08);color:var(--warn,#f59e0b);font-size:12px}",
-    ".pc-down[hidden]{display:none}",
+    ".pc-down[hidden],.pc-warn[hidden]{display:none}",
     ".pc-warn{padding:7px 10px;border-radius:8px;border:1px solid rgba(245,158,11,.35);background:rgba(245,158,11,.08);color:var(--warn,#f59e0b);font-size:12px}",
-    ".pc-warn[hidden]{display:none}",
-    ".pc-sec{font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--text-muted,#9aa3b2);margin-top:2px}",
     ".pc-grid{display:grid;grid-template-columns:88px 1fr;gap:6px 12px;font-size:12px}",
     ".pc-k{color:var(--text-muted,#9aa3b2)}",
     ".pc-v{color:var(--text,#f3f4f6);word-break:break-word}",
     ".pc-ok{color:var(--ok,#22c55e)}",
     ".pc-bad{color:var(--warn,#f59e0b)}",
     ".pc-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}",
-    ".pc-b{height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--border,#2a2f3a);background:var(--bg-elevated,#1c1f26);color:var(--text,#f3f4f6);font:500 12px var(--font-sans,'Segoe UI',system-ui,sans-serif);cursor:pointer;transition:border-color .15s,filter .15s}",
+    ".pc-b{height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--border,#2a2f3a);background:var(--bg-elevated,#1c1f26);color:var(--text,#f3f4f6);font:500 12px var(--font-sans,'Segoe UI',system-ui,sans-serif);cursor:pointer}",
     ".pc-b:hover:not(:disabled){border-color:var(--border-strong,#3a4150)}",
     ".pc-b:disabled{opacity:.5;cursor:default}",
     ".pc-primary{background:var(--accent,#8b5cf6);color:var(--on-accent,#fff);border-color:transparent}",
     ".pc-primary:hover:not(:disabled){filter:brightness(.94)}",
     ".pc-danger{color:var(--danger,#ef4444)}",
     ".pc-b[data-pc-armed=\"1\"]{border-color:var(--danger,#ef4444);color:var(--danger,#ef4444);background:rgba(239,68,68,.08)}",
-    ".pc-out{display:flex;flex-direction:column;gap:4px;font-size:12px;line-height:1.45;max-height:190px;overflow:auto}",
+    ".pc-tog{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted,#9aa3b2);cursor:pointer}",
+    ".pc-tog input{accent-color:var(--accent,#8b5cf6)}",
+    ".pc-sec{font-size:10.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--text-muted,#9aa3b2);margin-top:2px}",
+    ".pc-togs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 10px}",
+    ".pc-out{display:flex;flex-direction:column;gap:4px;font-size:12px;line-height:1.45;max-height:220px;overflow:auto}",
     ".pc-out:empty{display:none}",
     ".pc-line{display:flex;gap:8px;align-items:flex-start;padding:5px 8px;border-radius:7px;background:var(--bg-app,#0f1115);border:1px solid var(--border,#2a2f3a)}",
     ".pc-line .pc-ic{flex-shrink:0;color:var(--text-muted,#9aa3b2)}",
     ".pc-line .pc-tx{color:var(--text,#f3f4f6);word-break:break-word;min-width:0}",
     ".pc-line.pc-ok .pc-ic{color:var(--ok,#22c55e)}",
-    ".pc-line.pc-bad .pc-ic{color:var(--warn,#f59e0b)}"
+    ".pc-line.pc-bad .pc-ic{color:var(--warn,#f59e0b)}",
+    ".pc-out .pc-b{margin-top:2px}"
   ].join("\n");
 
   function esc(s) {
@@ -74,70 +76,96 @@
     if (sec < 3600) return Math.round(sec / 60) + "m";
     return (sec / 3600).toFixed(1) + "h";
   }
+  function fmtDur(sec) {
+    sec = Math.max(0, Math.round(Number(sec) || 0));
+    if (sec < 60) return sec + "s";
+    var m = Math.floor(sec / 60);
+    if (m < 60) return m + "m";
+    return Math.floor(m / 60) + "h " + (m % 60) + "m";
+  }
   function headers(extra) {
     var h = extra || {};
     if (window.__PC_TOKEN__) h["X-Panel-Token"] = String(window.__PC_TOKEN__);
     return h;
   }
-
-  function fetchStatus() {
-    var opts = { method: "GET", headers: headers(), cache: "no-store" };
+  function request(path, opts) {
+    var o = opts || {};
+    var init = { method: o.method || "GET", headers: headers(o.headers), cache: "no-store" };
+    if (o.body !== undefined) init.body = o.body;
     var ctrl = null, timer = null;
     if (typeof AbortController === "function") {
       ctrl = new AbortController();
-      opts.signal = ctrl.signal;
-      timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 6000);
+      init.signal = ctrl.signal;
+      timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, o.timeout || 8000);
     }
     function done() { if (timer) { clearTimeout(timer); timer = null; } }
-    return fetch(API + "/status", opts).then(function (r) {
+    return fetch(API + path, init).then(function (r) {
       done();
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      return r.json();
+      return r.json().then(function (j) {
+        if (!r.ok || !j || j.ok === false) throw new Error((j && (j.error || j.detail)) || ("HTTP " + r.status));
+        return j;
+      }, function () {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return {};
+      });
     }, function (e) { done(); throw e; });
   }
+  function fetchStatus() { return request("/status"); }
   function postAction(name) {
-    return fetch(API + "/action?name=" + encodeURIComponent(name), {
-      method: "POST",
-      headers: headers({ "Content-Type": "application/json" }),
-      cache: "no-store",
-      body: "{}"
-    }).then(function (r) {
-      return r.json().then(function (j) {
-        if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ("HTTP " + r.status));
-        return j;
-      }, function () { throw new Error("HTTP " + r.status); });
+    return request("/action?name=" + encodeURIComponent(name), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
     });
   }
+  function postSetting(name, value) {
+    return request("/setting?name=" + encodeURIComponent(name), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value: !!value })
+    });
+  }
+  function fetchLogs() { return request("/logs"); }
+  function fetchChangelog() { return request("/changelog", { timeout: 12000 }); }
 
   function panelHTML() {
     return '' +
       '<div class="pc-head">' +
-        '<div class="pc-brand"><span class="pc-badge" aria-hidden="true">K</span>' +
         '<div><div class="pc-title">Potassium Crack</div>' +
-        '<div class="pc-sub">v' + esc(VERSION) + ' \u00b7 made by Ezur746</div></div></div>' +
+        '<div class="pc-sub" data-pc="sub">v' + esc(VERSION) + ' \u00b7 made by Ezur746</div></div>' +
         '<button type="button" class="pc-x" data-pc="close" aria-label="Close panel" title="Close">\u2715</button>' +
       '</div>' +
       '<div class="pc-body">' +
         '<div class="pc-down" data-pc="down" role="alert" hidden>Crack helper is not running.</div>' +
         '<div class="pc-warn" data-pc="auth-warn" role="alert" hidden>Auth not verified: attach is blocked so Roblox never gets an Authentication Error. Run the hidden test first.</div>' +
-        '<div class="pc-sec">Status</div>' +
         '<div class="pc-grid">' +
+          '<div class="pc-k">Crack</div><div class="pc-v" data-pc="v-crack">v' + esc(VERSION) + '</div>' +
+          '<div class="pc-k">Potassium</div><div class="pc-v" data-pc="v-app">\u2026</div>' +
           '<div class="pc-k">Auth</div><div class="pc-v" data-pc="v-auth">\u2026</div>' +
-          '<div class="pc-k">Auto-patch</div><div class="pc-v" data-pc="v-watch">\u2026</div>' +
           '<div class="pc-k">Server</div><div class="pc-v" data-pc="v-server">\u2026</div>' +
           '<div class="pc-k">Hosts</div><div class="pc-v" data-pc="v-hosts">\u2026</div>' +
           '<div class="pc-k">Certificate</div><div class="pc-v" data-pc="v-cert">\u2026</div>' +
+          '<div class="pc-k">Auto-patch</div><div class="pc-v" data-pc="v-watch">\u2026</div>' +
+          '<div class="pc-k">Update</div><div class="pc-v" data-pc="v-update">\u2026</div>' +
           '<div class="pc-k">Agent</div><div class="pc-v" data-pc="v-agent">\u2026</div>' +
+          '<div class="pc-k">Failed</div><div class="pc-v" data-pc="v-failed">\u2026</div>' +
           '<div class="pc-k">Learned</div><div class="pc-v" data-pc="v-learned">\u2026</div>' +
         '</div>' +
-        '<div class="pc-sec">Crack</div>' +
         '<div class="pc-row">' +
           '<button type="button" class="pc-b pc-primary" data-pc="b-diag">Diagnose</button>' +
+          '<button type="button" class="pc-b pc-primary" data-pc="b-repair">Repair everything</button>' +
           '<button type="button" class="pc-b" data-pc="b-agent">Run agent now</button>' +
           '<button type="button" class="pc-b" data-pc="b-update">Check for update</button>' +
-          '<button type="button" class="pc-b" data-pc="b-repair">Repair</button>' +
-          '<button type="button" class="pc-b" data-pc="b-watch">Start watcher</button>' +
+          '<button type="button" class="pc-b" data-pc="b-changelog">Changelog</button>' +
+          '<button type="button" class="pc-b" data-pc="b-logs">Logs</button>' +
+          '<button type="button" class="pc-b pc-primary" data-pc="b-watch" hidden>Start watcher</button>' +
+        '</div>' +
+        '<div class="pc-row">' +
+          '<label class="pc-tog"><input type="checkbox" data-pc="auto"><span>Auto-update</span></label>' +
+          '<button type="button" class="pc-b" data-pc="b-pause">Pause 1 h</button>' +
+          '<button type="button" class="pc-b" data-pc="b-copydiag">Copy diagnostics</button>' +
+          '<button type="button" class="pc-b pc-danger" data-pc="b-restore">Restore original</button>' +
           '<button type="button" class="pc-b pc-danger" data-pc="b-uninstall">Uninstall</button>' +
+        '</div>' +
+        '<div class="pc-sec">Crack extras</div>' +
+        '<div class="pc-togs">' +
+          '<label class="pc-tog"><input type="checkbox" data-pc="t-autorepair"><span>Auto-repair</span></label>' +
         '</div>' +
         '<div class="pc-out" data-pc="out" role="log" aria-live="polite" aria-label="Crack log"></div>' +
       '</div>';
@@ -173,6 +201,17 @@
     var out = el("out");
     if (out) out.textContent = "";
   }
+  function outButton(label, cls, fn) {
+    var out = el("out");
+    if (!out) return;
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "pc-b" + (cls ? " " + cls : "");
+    b.textContent = label;
+    b.addEventListener("click", function (e) { e.preventDefault(); fn(); });
+    out.appendChild(b);
+    out.scrollTop = out.scrollHeight;
+  }
   function learnedText(lr) {
     var keys = lr ? Object.keys(lr) : [], parts = [], i;
     for (i = 0; i < keys.length && parts.length < 3; i++) {
@@ -183,8 +222,42 @@
     return parts.length ? parts.join(" \u00b7 ") : "nothing yet";
   }
 
+  function applySettings(st) {
+    var p = document.getElementById("pc-panel");
+    if (!p) return;
+    var s = (st && st.settings) || {};
+    var chk = function (name, v) { var e = el(name); if (e) e.checked = !!v; };
+    chk("auto", s["crack.auto_update"] !== false);
+    chk("t-autorepair", s["crack.auto_repair"] !== false);
+    var pu = Number((st && st.pause_until) || 0);
+    var pb = el("b-pause");
+    if (pb) pb.textContent = pu ? "Paused " + fmtDur(pu - Date.now() / 1000) : "Pause 1 h";
+  }
+
+  function applyFab(st) {
+    var fab = document.getElementById("pc-fab");
+    if (!fab) return;
+    var u = (st && st.update) || {};
+    var ver = (st && st.crack_version) || S.version;
+    if (ver && cmp(ver, S.version) > 0) S.version = String(ver);
+    var newer = u.available ? String(u.latest || "") : "";
+    S.newer = newer;
+    var label = "Crack" + (newer ? " \u2022" : "");
+    var txt = fab.querySelector(".pc-txt");
+    if (txt && txt.textContent !== label) txt.textContent = label;
+    fab.title = newer ? "Potassium Crack \u00b7 v" + newer + " is out" : "Potassium Crack";
+    if (newer) fab.classList.add("pc-newer"); else fab.classList.remove("pc-newer");
+  }
+
   function renderStatus(st) {
     S.status = st;
+    var ver = String(st.crack_version || S.version);
+    if (cmp(ver, S.version) > 0) S.version = ver;
+    var sub = el("sub");
+    if (sub) sub.textContent = "v" + S.version + " \u00b7 made by Ezur746";
+    setText("v-crack", "v" + S.version, "");
+    var pt = st.potassium || {};
+    setText("v-app", pt.app_version || pt.gui_name || "unknown", pt.app_version ? "" : "pc-bad");
     var av = st.auth_verified || {};
     var aw = el("auth-warn");
     if (av.ok) {
@@ -197,10 +270,22 @@
     var w = st.watcher || {};
     if (w.ts) {
       var wAge = w.age != null ? w.age : Math.max(0, Date.now() / 1000 - Number(w.ts));
-      if (w.alive) setText("v-watch", "running \u00b7 heartbeat " + fmtAgo(wAge) + " ago \u00b7 v" + (w.version || "?"), "pc-ok");
-      else setText("v-watch", "not running \u00b7 last heartbeat " + fmtAgo(wAge) + " ago", "pc-bad");
+      if (w.alive) setText("v-watch", "running \u00b7 checked " + fmtAgo(wAge) + " ago \u00b7 v" + (w.version || "?"), "pc-ok");
+      else setText("v-watch", "not running \u00b7 last check " + fmtAgo(wAge) + " ago", "pc-bad");
     } else {
       setText("v-watch", "no heartbeat yet", "pc-bad");
+    }
+    var ws = el("b-watch");
+    if (ws) ws.hidden = !!(w.ts && w.alive);
+    var u = st.update || {};
+    if (u.latest) {
+      if (u.ok === false) setText("v-update", "failed: " + (u.error || "unknown error"), "pc-bad");
+      else if (u.available) setText("v-update", "v" + u.latest + " is out (you have v" + S.version + ")", "pc-bad");
+      else setText("v-update", "ok \u00b7 latest v" + u.latest, "pc-ok");
+    } else if (u.ts) {
+      setText("v-update", "ok", "pc-ok");
+    } else {
+      setText("v-update", "not checked", "");
     }
     var srv = st.server || {};
     if (srv.running) setText("v-server", "running \u00b7 port " + (srv.port || 443) + (srv.pid ? " \u00b7 pid " + srv.pid : ""), "pc-ok");
@@ -229,6 +314,10 @@
       setText("v-agent", "no report yet", "pc-bad");
       setText("v-learned", "nothing yet", "");
     }
+    var f = st.failed;
+    setText("v-failed", f && f.reason ? f.reason : "none", f && f.reason ? "pc-bad" : "");
+    applySettings(st);
+    applyFab(st);
   }
 
   function setDown(down) {
@@ -246,11 +335,14 @@
       var aw = el("auth-warn");
       if (aw) aw.hidden = true;
       setText("v-watch", "unknown", "");
+      setText("v-update", "unknown", "");
       setText("v-server", "unknown", "");
       setText("v-hosts", "unknown", "");
       setText("v-cert", "unknown", "");
       setText("v-agent", "unknown", "");
+      setText("v-failed", "unknown", "");
       setText("v-learned", "nothing yet", "");
+      setText("v-app", "unknown", "");
       logLine("Crack helper is not running.", "pc-bad");
     } else {
       logLine("Connected to the crack helper.", "pc-ok");
@@ -440,25 +532,57 @@
     });
   }
 
+  function requestUpdate(ver) {
+    logLine("Asking the auto-patch to update to v" + ver + "\u2026");
+    return postAction("update").then(function () {
+      logLine("Downloading v" + ver + "\u2026 the auto-patch restarts the panel when it finishes.");
+      var deadline = Date.now() + 90000;
+      function tick() {
+        return fetchStatus().then(function (st) {
+          renderStatus(st);
+          var cur = String((st.update || {}).local || st.crack_version || S.version);
+          if (cmp(cur, ver) >= 0) {
+            logLine("Updated to v" + cur + ".", "pc-ok");
+            return st;
+          }
+          if (Date.now() >= deadline) {
+            logLine("The update is still running in the background. Check again in a minute.", "pc-bad");
+            return st;
+          }
+          return sleep(2000).then(tick);
+        }, function () { return null; });
+      }
+      return sleep(1500).then(tick);
+    });
+  }
+
   function checkUpdate() {
-    logLine("Asking the watcher to check for updates\u2026");
+    logLine("Checking GitHub for a new crack version\u2026");
     var t0 = Date.now() / 1000;
     return postAction("check_update").then(function () {
       return waitFor(function (st) {
-        var w = st.watcher || {};
-        return !!(w.latest && Number(w.latest_ts || 0) >= t0 - 2);
+        var u = st.update || {};
+        return !!(u.latest_ts && Number(u.latest_ts) >= t0 - 2);
       }, 15000, 1000);
     }).then(function (st) {
-      var w = (st && st.watcher) || {};
-      var ver = w.latest ? String(w.latest) : null;
-      if (!ver) { logLine("Could not check for updates right now. Try again later.", "pc-bad"); return; }
-      if (cmp(ver, VERSION) > 0) logLine("Version v" + ver + " is out. You have v" + VERSION + ".", "pc-ok");
-      else logLine("You are on the latest version (v" + VERSION + ").", "pc-ok");
+      var u = (st && st.update) || {};
+      var ver = u.latest ? String(u.latest) : null;
+      if (!ver) { logLine("Could not reach GitHub. Try again later.", "pc-bad"); return; }
+      var cur = String(u.local || S.version);
+      if (u.available || cmp(ver, cur) > 0) {
+        logLine("New version v" + ver + " is out! You have v" + cur + ".", "pc-ok");
+        outButton("Update now", "pc-primary", function () { run(function () { return requestUpdate(ver); }); });
+        outButton("Open download page", "", function () {
+          try { window.open((st && st.releases_url) || "https://github.com/ezurinho/potassium-crack/releases/latest", "_blank"); } catch (e) {}
+        });
+      } else {
+        logLine("You are on the latest version (v" + cur + ").", "pc-ok");
+      }
     });
   }
 
   function repair() {
-    logLine("Asking the watcher for a full repair (files, hosts, certificate, user.bin, server, watcher)\u2026");
+    logLine("Asking the watcher to repair everything (files, hosts, certificate, user.bin, server, task)\u2026");
     var t0 = Date.now() / 1000;
     return postAction("repair").then(function () {
       return waitFor(function (st) {
@@ -504,12 +628,90 @@
     });
   }
 
+  function togglePause() {
+    var st = S.status || {};
+    var pu = Number(st.pause_until || 0);
+    return postAction("pause").then(function (res) {
+      var v = Number(res.value || 0);
+      if (v) logLine("Auto-repair paused for 1 hour.", "pc-ok");
+      else if (pu) logLine("Pause off. Auto-repair is back on.", "pc-ok");
+      else logLine("Pause off. Auto-repair is back on.", "pc-ok");
+    });
+  }
+
+  function copyDiag() {
+    return Promise.all([
+      fetchStatus().catch(function () { return null; }),
+      fetchLogs().catch(function () { return null; })
+    ]).then(function (r) {
+      var st = r[0] || {}, lg = r[1] || {};
+      var w = st.watcher || {}, u = st.update || {}, srv = st.server || {}, ca = st.ca || {};
+      var lines = [
+        "Potassium Crack v" + S.version + " \u00b7 Potassium " + ((st.potassium || {}).app_version || "?"),
+        "Auth: " + ((st.auth_verified || {}).ok ? "verified" : "not verified (attach blocked)"),
+        "Server: " + (srv.running ? "running on port " + (srv.port || 443) : "stopped") +
+          " \u00b7 hosts " + ((st.hosts || {}).ok ? "on" : "off") + " \u00b7 certificate " + (ca.ok ? "trusted" : "not trusted"),
+        "Auto-patch: " + (w.alive ? "running" : "not running") + " \u00b7 v" + (w.version || "?") +
+          " \u00b7 agent " + ((st.agent || {}).status || "?"),
+        "Update: " + (u.ok === false ? "failed: " + (u.error || "?") : (u.latest ? "latest v" + u.latest : "not checked")) +
+          " \u00b7 local v" + S.version + (u.available ? " \u00b7 update available" : ""),
+        "Panel helper v" + ((st.bridge || {}).version || "?") + " \u00b7 cdp " + (((st.bridge || {}).cdp_connected) ? "connected" : "off"),
+        "--- log ---"
+      ];
+      var logl = (lg.lines || []).slice(-8);
+      for (var i = 0; i < logl.length; i++) lines.push(logl[i]);
+      if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error("no clipboard");
+      return navigator.clipboard.writeText(lines.join("\n")).then(function () {
+        logLine("Diagnostics copied to the clipboard.", "pc-ok");
+      });
+    });
+  }
+
+  function showChangelog() {
+    logLine("Loading the changelog from GitHub\u2026");
+    return fetchChangelog().then(function (j) {
+      var body = String(j.body || "");
+      if (!body) { logLine("Could not load the changelog from GitHub. You are on v" + S.version + ".", "pc-bad"); return; }
+      clearLog();
+      var lines = body.split(/\r?\n/);
+      for (var i = 0; i < lines.length; i++) {
+        var l = lines[i].trim();
+        if (!l) continue;
+        logLine(l.replace(/^[-*]\s*/, ""), l.indexOf("Potassium Crack") === 0 ? "pc-ok" : "");
+      }
+    });
+  }
+
+  function showLogs() {
+    return fetchLogs().then(function (j) {
+      var lines = (j.lines || []).slice(-14);
+      if (!lines.length) { logLine("No log yet.", "pc-bad"); return; }
+      clearLog();
+      for (var i = 0; i < lines.length; i++) logLine(lines[i].length > 220 ? lines[i].slice(0, 220) + "\u2026" : lines[i]);
+    });
+  }
+
+  function restoreOriginal() {
+    logLine("Asking the watcher to restore the original Potassium files\u2026");
+    return postAction("restore").then(function () {
+      logLine("Done. The crack turns off, the hosts block and certificate are removed and the Potassium files are restored.", "pc-ok");
+      return sleep(2500);
+    }).then(function () { return refresh(); });
+  }
+
   function uninstall() {
     logLine("Asking the watcher to uninstall the crack\u2026");
     return postAction("uninstall").then(function () {
       logLine("The crack turns off, the PotassiumAutoPatch task is removed and the debug port is closed. Your Potassium files stay in place.", "pc-ok");
       return sleep(2500);
     }).then(function () { return refresh(); });
+  }
+
+  function setSetting(key, value) {
+    return postSetting(key, value).then(function () { return refresh(); }, function (e) {
+      logLine("Could not save the setting: " + (e && e.message ? e.message : e), "pc-bad");
+      return refresh();
+    });
   }
 
   function arm(btn, fn) {
@@ -540,12 +742,22 @@
     }
     on("close", close);
     on("b-diag", function () { run(diagnose); });
+    on("b-repair", function () { run(repair); });
     on("b-agent", function () { run(agentRun); });
     on("b-update", function () { run(checkUpdate); });
-    on("b-repair", function () { run(repair); });
     on("b-watch", function () { run(startWatcher); });
+    on("b-pause", function () { run(togglePause); });
+    on("b-changelog", function () { run(showChangelog); });
+    on("b-logs", function () { run(showLogs); });
+    on("b-copydiag", function () { run(copyDiag); });
+    var rb = q("b-restore");
+    if (rb) arm(rb, restoreOriginal);
     var ub = q("b-uninstall");
     if (ub) arm(ub, uninstall);
+    var au = q("auto");
+    if (au) au.addEventListener("change", function () { setSetting("crack.auto_update", au.checked); });
+    var ar = q("t-autorepair");
+    if (ar) ar.addEventListener("change", function () { setSetting("crack.auto_repair", ar.checked); });
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape" && S.open) close();
     });
@@ -569,8 +781,11 @@
     var dot = document.createElement("span");
     dot.className = "pc-dot";
     dot.setAttribute("aria-hidden", "true");
+    var txt = document.createElement("span");
+    txt.className = "pc-txt";
+    txt.textContent = "Crack";
     fab.appendChild(dot);
-    fab.appendChild(document.createTextNode("Potassium Crack"));
+    fab.appendChild(txt);
     fab.addEventListener("click", function () { if (S.open) close(); else open(); });
     document.body.appendChild(fab);
 
@@ -598,6 +813,11 @@
       status: function () { return S.status; }
     };
     delete window.__pcPanelLoading;
+    refresh();
+    setInterval(function () {
+      if (S.open) return;
+      fetchStatus().then(function (st) { setDown(false); renderStatus(st); }, function () { setDown(true); });
+    }, 15000);
   }
 
   if (document.body) boot();

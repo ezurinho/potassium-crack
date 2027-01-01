@@ -32,7 +32,7 @@ PYI_WORK = os.path.join(HERE, "pyi")
 HASHES_FILE = os.path.join(ROOT, "build_hashes.json")
 MADIUM_ROOT = r"C:\Users\Administrator\.capy\work\madium-crack"
 NO_WINDOW = 0x08000000
-VERSION = "0.2.3"
+VERSION = "0.2.4"
 
 STEPS = ("autopatch", "installer", "fix", "patcher", "all", "hashes")
 EXE_NAMES = {

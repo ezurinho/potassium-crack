@@ -2,7 +2,7 @@
 
 Local auth server for Potassium 2.7.x on Windows. No sign in, no VPN, no real account. Made by Ezur746.
 
-Current version: **0.2.3** (EC P-256 local CA; CA trusted in CurrentUser + LocalMachine Root on install/repair and removed from both on uninstall; embedded CA memory-patch finding: TLS + WebSocket upgrade + token accepted; auth safety guard unchanged: attach stays blocked until the full WSS handshake is verified on the current `bin\Potassium.dll`).
+Current version: **0.2.4** (same Crack panel as Madium: one panel design for both cracks, Update row, Changelog, Logs, Copy diagnostics, Pause 1 h, Restore original and the Update now / Open download page flow; auto-update now also refreshes `crack_ui.js` and restarts the panel; kept from v0.2.3: EC P-256 local CA, CA trusted in CurrentUser + LocalMachine Root, self-update hashes, auth safety guard).
 
 Potassium is a Tauri app (`Potassium.exe`) plus an executor (`bin\Potassium.dll`). It logs in over HTTPS and then opens a TLS WebSocket to `auth-3430394859384.potassium.pro` to unlock scripts. This crack answers both on your own PC.
 
@@ -40,10 +40,10 @@ Roblox must never show the executor "Authentication Error" dialog and must never
 | `authsrv.py` | Local auth server launcher. Imports `..\https\api_server.py` and `..\wss\wss_auth.py` and puts one TLS listener on port 443. |
 | `crack_ui.js` | Crack panel source (plain JS, `data-mc` attributes, no framework). |
 | `panel_bridge.py` | Hidden in-app panel helper: injects the attach guard and `panel.js` into the Potassium window through WebView2 CDP, pushes the auth flag every poll and serves the local control API on `127.0.0.1:18445` with a random token. |
-| `panel.js` | In-app **Potassium Crack** button and panel with the Auth row and warning banner (Repair, Diagnose, Run agent now, Check for update, Start watcher, Uninstall). |
+| `panel.js` | In-app **Crack** button and panel (same design as Madium: status rows with Auth and warning banner, Diagnose, Repair everything, Run agent now, Check for update, Changelog, Logs, Auto-update, Pause 1 h, Copy diagnostics, Auto-repair, Restore original, Uninstall). |
 | `hashes.json` | Expected SHA-256 for the Potassium install files (with accepted/known hashes for the live 2.7.6 files) and the `/hashes` map for the local API. |
 | `version.json` | Update manifest template for GitHub releases. |
-| `notes_v0.2.3.md` | Release notes. |
+| `notes_v0.2.4.md` | Release notes for the current version. `notes_v0.2.3.md` has the v0.2.3 notes. |
 | `certstore.py` | Silent CryptoAPI Root store helper: add/find/remove the CA in CurrentUser Root and LocalMachine Root (`--machine`). No window, no certutil. |
 | `installer/PotassiumSetup.py` | Installer and repair app: fake `user.bin`, single auth-host block, CA in CurrentUser Root and LocalMachine Root, hidden server, watcher, WebView2 CDP policy and panel bridge. GUI has Install and Repair buttons. `--repair`, `--silent`, `--test DIR` modes. |
 | `fix/Arreglar-Potassium.py` | Fallback one-click fix and diagnose. Never closes Potassium unless `--close`. Version guard keeps a newer crack. `--silent` and `--test DIR` modes. |
@@ -112,7 +112,7 @@ Every hour (or when the panel asks) the watcher downloads
 `https://github.com/ezurinho/potassium-crack/releases/latest/download/version.json`.
 
 - Compares `version` with the local `crack_version.json`.
-- Downloads `potassium_core.py`, `potassium_autopatch.py`, `authsrv.py`, `PotassiumAutoPatch.exe`, `panel_bridge.py` and `panel.js` only when the sha256 differs.
+- Downloads `potassium_core.py`, `potassium_autopatch.py`, `authsrv.py`, `PotassiumAutoPatch.exe`, `panel_bridge.py`, `panel.js` and `crack_ui.js` only when the sha256 differs.
 - Checks the sha256 of every download before replacing the file. A bad hash is skipped.
 - Saves the new version, restarts the local server when `authsrv.py` or the core changed, restarts the watcher when its own files changed and restarts the panel bridge when the panel files changed.
 - Turn it off with the **Auto-update** toggle (`crack.auto_update`).
@@ -151,45 +151,58 @@ Agent rules:
 - `Config\potassium-crack-agent.json` is the report: `status` (`ok`, `fixed`, `warn`, `manual`), `summary`, `checks`, `state`, `cases`, `fixed`, `history`, `learned`, `memory`.
 - If Potassium files changed and do not match `hashes.json` or the live `/hashes` list, the agent only warns (`files_changed`) and does not overwrite them.
 - Turn auto-repair off with the **Auto-repair** toggle (`crack.auto_repair`). The agent still checks and reports, but only fixes when you click **Run agent now**.
+- **Pause 1 h** (`crack.pause_until`, epoch seconds) pauses auto-repair for one hour. The agent still checks and reports and says `auto-repair is paused`; **Run agent now** still fixes.
 
 ## Crack panel
 
-`crack_ui.js` adds a small **Crack** button at the bottom right of the Potassium window and a panel with two sections:
+`panel_bridge.py` injects `panel.js` into the Potassium window through WebView2 CDP (`127.0.0.1:9333`, only while the HKLM policy is set) and serves a small local API on `127.0.0.1:18445`. The panel has the same look, rows and buttons as the Madium Crack panel.
 
-**General** rows:
+A small **Crack** button at the bottom right opens the panel (`Crack •` when a new version is out).
 
-- **Crack**: panel version.
-- **Potassium**: app version and install folder name from the heartbeat.
-- **Auto-patch**: `running · heartbeat 3s ago · v0.1.0` or `not running · last heartbeat 5m ago`.
+**Status rows**:
+
+- **Crack**: crack version.
+- **Potassium**: app version from the heartbeat.
+- **Auth**: `Verified` or `Not verified — attach blocked`.
 - **Server**: `running · port 443 · pid 1234` or `stopped`.
-- **Hosts**: `on · auth host to 127.0.0.1` or `off · block missing`.
-- **Certificate**: `trusted in CurrentUser + LocalMachine Root` or the detail with the missing store and the hint `CA not trusted in LocalMachine Root (run Repair as admin)`.
+- **Hosts**: `on · 1 name to 127.0.0.1` or `off · block missing`.
+- **Certificate**: `trusted` or the detail with the hint `CA not trusted in LocalMachine Root (run Repair as admin)`.
+- **Auto-patch**: `running · checked 3s ago · v0.2.4` or `not running · last check 5m ago`.
+- **Update**: `ok · latest v0.2.4`, `v0.2.5 is out (you have v0.2.4)` or `failed: ...`.
 - **Agent**: status and summary from the agent report (`all good`, `fixed: ...`, `needs manual: ...`).
+- **Failed**: the last problem the agent could not fix, or `none`.
 - **Learned**: best fix per problem with its ok/total record.
 
-**Crack** controls:
+**Buttons**:
 
 - **Diagnose**: asks the watcher for a fresh check and prints each check, plus steps for anything that needs a manual fix.
-- **Run agent now**: runs the agent right away (even with auto-repair off).
-- **Check for update**: reads the GitHub manifest (or asks the watcher), shows **Update now** when a newer version is out.
-- **Logs**: last 12 lines of `AutoPatch\autopatch.log` and an **Open folder** button.
-- **Start watcher**: shown when the heartbeat is stale; opens `AutoPatch\PotassiumAutoPatch.exe` and waits for the heartbeat.
-- **Arreglar**: opens the fallback repair app `Arreglar-Potassium.exe`.
-- **Auto-update** and **Auto-repair** toggles.
+- **Repair everything**: asks the watcher for a full repair (files, hosts, certificate, user.bin, server, task).
+- **Run agent now**: runs the agent right away (even with auto-repair off or paused).
+- **Check for update**: asks the watcher to read the GitHub manifest; when a newer version is out it shows **Update now** and **Open download page**.
+- **Changelog**: loads the latest release notes from GitHub.
+- **Logs**: last lines of `autopatch.log` and `potassium-panel.log`.
+- **Start watcher**: shown when the heartbeat is stale; starts the watcher and waits for the heartbeat.
+- **Auto-update** toggle (`crack.auto_update`).
+- **Pause 1 h**: pauses auto-repair for one hour (`crack.pause_until`); the button shows `Paused 42m` and clicking again resumes.
+- **Copy diagnostics**: copies a short status + log summary to the clipboard.
 - **Restore original** and **Uninstall** (both ask to click again to confirm).
+- **Auto-repair** toggle in Crack extras (`crack.auto_repair`).
 
-The panel talks to the watcher through `Config\potassium-crack-settings.json` and reads `Config\potassium-crack-watch.json` and `Config\potassium-crack-agent.json`.
+The panel talks to the helper on `127.0.0.1:18445`:
+
+- `GET /status` - full status JSON.
+- `POST /action?name=<action>` - `diagnose`, `agent_run`, `check_update`, `update`, `pause`, `repair`, `restore`, `start_watcher`, `uninstall`.
+- `POST /setting?name=<key>` - `crack.auto_update` and `crack.auto_repair` toggles.
+- `GET /logs` - last 40 lines of `autopatch.log` and `potassium-panel.log`.
+- `GET /changelog` - latest GitHub release notes (cached 10 minutes).
+
+Every request needs `X-Panel-Token`; the random token lives in `Config\potassium-panel-token` and is injected into `panel.js` by the bridge. It is never written to the log or `/status`.
+
+The bridge writes `Config\potassium-panel.pid` and `Config\potassium-panel.log`, and exits if another bridge is already running. The watcher starts the bridge hidden (`pythonw`, `CREATE_NO_WINDOW`, `close_fds=True`) on start and every 30 seconds if it is down.
 
 ## In-app panel
 
-`panel_bridge.py` injects `panel.js` into the Potassium window through WebView2 CDP (`127.0.0.1:9333`, only while the HKLM policy is set) and serves a small local API on `127.0.0.1:18445`:
-
-- A floating **Potassium Crack** button at the bottom right opens the panel with status rows (Auth, Auto-patch, Server, Hosts, Certificate, Agent, Learned) and buttons: **Diagnose**, **Run agent now**, **Check for update**, **Repair**, **Start watcher**, **Uninstall**.
-- The **Auth** row shows `Verified` or `Not verified — attach blocked`. When not verified, a compact warning banner says: "Auth not verified: attach is blocked so Roblox never gets an Authentication Error. Run the hidden test first."
-- Every request needs `X-Panel-Token`; the random token lives in `Config\potassium-panel-token` and is injected into `panel.js` by the bridge. It is never written to the log or `/status`.
-- The bridge writes `Config\potassium-panel.pid` and `Config\potassium-panel.log`, and exits if another bridge is already running.
-- The watcher starts the bridge hidden (`pythonw`, `CREATE_NO_WINDOW`, `close_fds=True`) on start and every 30 seconds if it is down.
-- The panel and the old `crack_ui.js` both work; `crack_ui.js` is still included for older installs. Do not inject both in the same page.
+The in-app panel is `panel.js`, injected by `panel_bridge.py` (see **Crack panel** above). `crack_ui.js` is still shipped for older installs; do not inject both in the same page.
 
 ## Restore original and Uninstall
 

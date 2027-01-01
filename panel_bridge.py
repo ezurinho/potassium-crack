@@ -33,7 +33,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.1.0"
+VERSION = "0.2.4"
 DEFAULT_CDP_PORT = 9333
 DEFAULT_API_PORT = 18445
 DEFAULT_API_HOST = "127.0.0.1"
@@ -49,10 +49,17 @@ ACTIONS = {
     "diagnose": "crack.diagnose_requested",
     "agent_run": "crack.agent_run_requested",
     "check_update": "crack.update_check_requested",
+    "update": "crack.update_requested",
+    "pause": "crack.pause_until",
     "repair": "crack.repair_requested",
+    "restore": "crack.restore_requested",
     "start_watcher": "crack.start_watcher_requested",
     "uninstall": "crack.uninstall_requested",
 }
+PAUSE_SECONDS = 3600
+SETTING_KEYS = ("crack.auto_update", "crack.auto_repair")
+RELEASES_API = "https://api.github.com/repos/ezurinho/potassium-crack/releases/latest"
+LOG_TAIL = 40
 
 PRESENCE_JS = (
     "!!(window.__pcPanel && document.getElementById('pc-fab') "
@@ -210,6 +217,16 @@ def pid_alive(pid):
         return True
     except Exception:
         return False
+
+
+def ver_tuple(v):
+    out = []
+    for part in str(v or "").split("."):
+        try:
+            out.append(int(part))
+        except ValueError:
+            out.append(0)
+    return tuple(out)
 
 
 def short_err(exc, limit=160):
@@ -479,6 +496,11 @@ class ControlHandler(BaseHTTPRequestHandler):
             return self._send_json(200, self.server.bridge.build_status())
         if u.path in ("/", "/ping", "/health"):
             return self._send_json(200, {"ok": True, "service": "potassium-panel", "version": VERSION})
+        if u.path == "/logs":
+            return self._send_json(200, self.server.bridge.tail_logs())
+        if u.path == "/changelog":
+            force = (query.get("force") or ["0"])[0] in ("1", "true", "yes")
+            return self._send_json(200, self.server.bridge.changelog(force=force))
         if u.path == "/action":
             return self._send_json(405, {"ok": False, "error": "use POST"}, {"Allow": "POST, OPTIONS"})
         return self._send_json(404, {"ok": False, "error": "not found"})
@@ -492,6 +514,26 @@ class ControlHandler(BaseHTTPRequestHandler):
         body = self._read_body()
         if body is None:
             return self._send_json(413, {"ok": False, "error": "body too large"})
+        if u.path == "/setting":
+            name = (query.get("name") or [""])[0].strip().lower()
+            value = None
+            if body:
+                try:
+                    j = json.loads(body.decode("utf-8", "replace"))
+                    if isinstance(j, dict):
+                        value = j.get("value")
+                        if not name:
+                            name = str(j.get("name") or "").strip().lower()
+                except Exception:
+                    pass
+            if not name:
+                return self._send_json(400, {"ok": False, "error": "missing setting name", "settings": list(SETTING_KEYS)})
+            res = self.server.bridge.do_setting(name, value)
+            if res is None:
+                return self._send_json(400, {"ok": False, "error": "unknown setting", "settings": list(SETTING_KEYS)})
+            if not res.get("ok"):
+                return self._send_json(500, res)
+            return self._send_json(200, res)
         if u.path != "/action":
             if u.path == "/status":
                 return self._send_json(405, {"ok": False, "error": "use GET"}, {"Allow": "GET, OPTIONS"})
@@ -533,6 +575,10 @@ class Bridge:
         self.authsrv_pid_file = os.path.join(self.config_dir, "potassium-authsrv.pid")
         self.pid_file = os.path.join(self.config_dir, "potassium-panel.pid")
         self.log_file = os.path.join(self.config_dir, "potassium-panel.log")
+        self.autopatch_log = os.environ.get("POTASSIUM_AUTOPATCH_LOG") or os.path.join(self.here, "autopatch.log")
+        self.changelog_url = os.environ.get("POTASSIUM_CHANGELOG_URL") or RELEASES_API
+        self._changelog = (0.0, None)
+        self._changelog_lock = threading.Lock()
         self.pot_dir = os.path.abspath(opts.pot_dir) if opts.pot_dir else default_pot_dir()
         self.user_bin = os.path.abspath(opts.user_bin) if opts.user_bin else default_user_bin()
         self.panel_js = os.path.abspath(opts.panel_js) if opts.panel_js else os.path.join(self.here, "panel.js")
@@ -814,6 +860,29 @@ class Bridge:
                 "attach_blocked": int(self.attach_blocked),
                 "core": self.core is not None,
             }
+        local_ver = str(rep.get("crack_version") or (self.core.CRACK_VERSION if self.core is not None else VERSION))
+        latest = str(watch.get("latest") or "")
+        upd = {
+            "local": local_ver,
+            "latest": latest,
+            "latest_ts": ts_of(watch.get("latest_ts")),
+            "ok": watch.get("update_ok"),
+            "error": watch.get("update_error") or "",
+            "ts": ts_of(watch.get("update_ts")),
+            "available": bool(latest and ver_tuple(latest) > ver_tuple(local_ver)),
+        }
+        pause_until = int(settings.get("crack.pause_until") or 0)
+        if pause_until and pause_until <= now:
+            pause_until = 0
+        failed = None
+        for c in agent.get("cases") or []:
+            if isinstance(c, dict) and c.get("state") in ("warn", "manual"):
+                failed = {"reason": c.get("detail") or c.get("title") or c.get("id") or "problem found",
+                          "id": c.get("id"), "state": c.get("state")}
+                break
+        if failed is None and auth_err:
+            failed = {"reason": "auth error: %s" % (auth_err.get("text") or auth_err.get("code")), "id": "auth_error",
+                      "state": "warn"}
         all_checks = {
             "files": bool(checks.get("files")),
             "hashes": bool(checks.get("hashes")),
@@ -868,6 +937,11 @@ class Bridge:
             "auth_verified": {"ok": bool(auth.get("ok")), "reason": auth.get("reason") or ""},
             "auth_error": auth_err,
             "attach_blocked": int(self.attach_blocked),
+            "pause_until": pause_until,
+            "update": upd,
+            "failed": failed,
+            "changelog_url": self.changelog_url,
+            "releases_url": "https://github.com/ezurinho/potassium-crack/releases/latest",
             "watcher": {
                 "alive": bool(hb_age is not None and hb_age < WATCH_ALIVE_SECONDS),
                 "age": hb_age,
@@ -876,6 +950,10 @@ class Bridge:
                 "patched": bool(watch.get("patched")),
                 "latest": watch.get("latest"),
                 "latest_ts": watch.get("latest_ts"),
+                "update_ok": watch.get("update_ok"),
+                "update_error": watch.get("update_error") or "",
+                "update_ts": watch.get("update_ts"),
+                "update_available": bool(watch.get("update_available")),
                 "agent_status": watch.get("agent_status"),
                 "agent_summary": watch.get("agent_summary"),
                 "auth_verified": bool(watch.get("auth_verified")),
@@ -918,16 +996,66 @@ class Bridge:
         data = read_json(self.crack_settings_file)
         if not isinstance(data, dict):
             data = {}
+        if name == "pause":
+            cur = int(data.get(key) or 0)
+            value = 0 if cur > time.time() else int(time.time()) + PAUSE_SECONDS
         data[key] = value
         if not write_json_atomic(self.crack_settings_file, data, indent=2):
             return {"ok": False, "error": "cannot write settings file", "path": self.crack_settings_file}
         self.log("action %s -> %s=%s" % (name, key, value))
-        res = {"ok": True, "action": name, "key": key, "ts": value}
+        res = {"ok": True, "action": name, "key": key, "ts": value, "value": value}
         if name == "start_watcher":
             ws = self.try_start_watcher()
             if ws is not None:
                 res["watcher_start"] = ws
         return res
+
+    def tail_logs(self, limit=LOG_TAIL):
+        lines = []
+        for path in (self.autopatch_log, self.log_file):
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        line = line.rstrip("\r\n")
+                        if line.strip():
+                            lines.append(line[-400:])
+            except OSError:
+                continue
+        return {"ok": True, "lines": lines[-int(limit):]}
+
+    def changelog(self, force=False):
+        now = time.time()
+        with self._changelog_lock:
+            ts, cached = self._changelog
+            if not force and cached is not None and now - ts < 600:
+                return cached
+        out = {"ok": False, "version": "", "body": "", "error": ""}
+        try:
+            req = urllib.request.Request(self.changelog_url, headers={
+                "User-Agent": "PotassiumCrack/" + VERSION, "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                j = json.loads(r.read().decode("utf-8", "replace"))
+            if isinstance(j, dict):
+                out = {"ok": bool(j.get("body")), "version": str(j.get("tag_name") or j.get("name") or ""),
+                       "body": str(j.get("body") or ""), "error": "" if j.get("body") else "empty changelog"}
+        except Exception as e:
+            out["error"] = short_err(e)
+        with self._changelog_lock:
+            self._changelog = (now, out)
+        return out
+
+    def do_setting(self, name, value):
+        if name not in SETTING_KEYS:
+            return None
+        value = bool(value)
+        data = read_json(self.crack_settings_file)
+        if not isinstance(data, dict):
+            data = {}
+        data[name] = value
+        if not write_json_atomic(self.crack_settings_file, data, indent=2):
+            return {"ok": False, "error": "cannot write settings file", "path": self.crack_settings_file}
+        self.log("setting %s=%s" % (name, value))
+        return {"ok": True, "key": name, "value": value}
 
     def try_start_watcher(self):
         if self.no_spawn:

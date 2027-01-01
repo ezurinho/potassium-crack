@@ -27,7 +27,7 @@ CRACK_VERSION = core.CRACK_VERSION
 UPDATE_MANIFEST = os.environ.get("POTASSIUM_UPDATE_URL", core.UPDATE_MANIFEST)
 UPDATE_EVERY = 3600
 UPDATE_FILES = ("potassium_core.py", "potassium_autopatch.py", "authsrv.py", "PotassiumAutoPatch.exe",
-                "panel_bridge.py", "panel.js")
+                "panel_bridge.py", "panel.js", "crack_ui.js")
 POLL_SECONDS = 10
 AGENT_EVERY = 30
 AGENT_CHECKS = 6
@@ -286,7 +286,7 @@ def self_update(state, check_only=False):
             state["restart_server"] = True
         if "potassium_autopatch.py" in changed or "PotassiumAutoPatch.exe" in changed:
             state["restart"] = True
-        if "panel_bridge.py" in changed or "panel.js" in changed:
+        if "panel_bridge.py" in changed or "panel.js" in changed or "crack_ui.js" in changed:
             state["restart_panel"] = True
         save_state(state)
     return state
@@ -332,6 +332,10 @@ def _write_heartbeat(pot_dir, state):
     """Write Config\\potassium-crack-watch.json so the Crack panel sees the watcher is alive."""
     try:
         srv = core.server_status()
+        paused_until = int(core.load_settings().get("crack.pause_until") or 0)
+        if paused_until and paused_until <= time.time():
+            paused_until = 0
+        latest = state.get("latest")
         data = {
             "version": CRACK_VERSION,
             "ts": time.time(),
@@ -352,6 +356,11 @@ def _write_heartbeat(pot_dir, state):
             "gui_name": state.get("gui_name") or "",
             "latest": state.get("latest"),
             "latest_ts": state.get("latest_ts"),
+            "update_ok": bool(state.get("update_ok")) if state.get("update_check") else None,
+            "update_error": state.get("update_error") or "",
+            "update_ts": state.get("update_check"),
+            "update_available": bool(latest and _ver_tuple(latest) > _ver_tuple(CRACK_VERSION)),
+            "paused_until": paused_until,
             "agent_status": state.get("agent_status"),
             "agent_summary": state.get("agent_summary"),
             "auth_verified": bool(state.get("auth_verified")),
@@ -1054,8 +1063,11 @@ def agent_tick(state, force=False, report=None):
     mem = _agent_mem_load()
     pot_dir = state.get("pot_dir") or core.POT_DIR
     report = report or core.verify(pot_dir=pot_dir)
-    auto_repair = core.load_settings().get("crack.auto_repair") is not False
-    allow_fix = auto_repair or force
+    settings = core.load_settings()
+    auto_repair = settings.get("crack.auto_repair") is not False
+    pause_until = int(settings.get("crack.pause_until") or 0)
+    paused = bool(pause_until > now and not force)
+    allow_fix = (auto_repair and not paused) or force
     auth_err = core.auth_error(core.CONFIG_DIR)
     auth_state = core.auth_verified_state(pot_dir, core.CONFIG_DIR)
     obs = {"now": now, "pot_dir": pot_dir, "report": report, "hosts": report["hosts"], "ca": report["ca"],
@@ -1073,7 +1085,8 @@ def agent_tick(state, force=False, report=None):
         if not detected:
             return False
         if not allow_fix:
-            add_case(cid, title, (why_default or "problem found") + " (auto-repair is off)", "", "warn")
+            add_case(cid, title, (why_default or "problem found")
+                     + (" (auto-repair is paused)" if paused else " (auto-repair is off)"), "", "warn")
             return False
         cands = list(fn_map.keys())
         if force:
@@ -1173,6 +1186,8 @@ def agent_tick(state, force=False, report=None):
         summary = fixed[0][2] + (" (+%d more)" % (len(fixed) - 1) if len(fixed) > 1 else "")
     elif warns:
         status, summary = "warn", warns[0]["detail"] or warns[0]["title"]
+    elif paused:
+        status, summary = "ok", "paused for %d min" % max(1, int((pause_until - now + 59) // 60))
     else:
         status, summary = "ok", "all good"
     lc = mem.get("last_case") or {}

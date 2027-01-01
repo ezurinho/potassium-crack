@@ -1806,6 +1806,197 @@ def test_auth_guard_panel():
                 setattr(core, a, v)
 
 
+def test_pause_autorepair():
+    env = FakeEnv()
+    try:
+        state = {"pot_dir": env.pot}
+        core.update_settings(**{"crack.pause_until": int(time.time()) + 1800})
+        report = core.verify(pot_dir=env.pot)
+        state = ap.agent_tick(state, force=False, report=report)
+        check(state["agent_status"] == "warn" and "auto-repair is paused" in state["agent_summary"],
+              "paused agent status: %s %s" % (state.get("agent_status"), state.get("agent_summary")))
+        check(not core.hosts_check(env.hosts)["ok"] and not env.srv["running"], "paused: nothing fixed")
+        with open(core.AGENT_FILE, encoding="utf-8") as f:
+            rep = json.load(f)
+        check(rep["status"] == "warn" and "auto-repair is paused" in rep["summary"],
+              "paused agent report: " + str(rep.get("summary")))
+        check(any("auto-repair is paused" in (c.get("detail") or "") for c in rep["cases"]),
+              "paused case detail: " + json.dumps(rep["cases"])[:300])
+        state["latest"] = "9.9.9"
+        state["update_check"] = time.time()
+        state["update_ok"] = True
+        ap._write_heartbeat(env.pot, state)
+        with open(core.WATCH_FILE, encoding="utf-8") as f:
+            w = json.load(f)
+        check(w["paused_until"] > time.time() and w["update_ok"] is True and w["update_available"] is True
+              and w["update_error"] == "" and w["update_ts"], "heartbeat update/pause fields: " + json.dumps(w)[:300])
+        state["agent_check"] = 0
+        state = ap.agent_tick(state, force=True)
+        check(state["agent_status"] == "fixed" and env.srv["running"] and core.hosts_check(env.hosts)["ok"],
+              "Run agent now fixes while paused")
+        core.update_settings(**{"crack.pause_until": int(time.time()) - 10})
+        state["agent_check"] = 0
+        state = ap.agent_tick(state, force=False)
+        check(state["agent_status"] == "ok" and state["agent_summary"] == "all good", "expired pause is ignored")
+    finally:
+        env.close()
+
+
+def test_panel_v024():
+    import threading
+    import urllib.request
+    import panel_bridge as pb
+    with open(os.path.join(HERE, "panel.js"), encoding="utf-8") as f:
+        pjs = f.read()
+    for marker in ('data-pc="b-repair"', 'data-pc="b-changelog"', 'data-pc="b-logs"', 'data-pc="b-pause"',
+                   'data-pc="b-copydiag"', 'data-pc="b-restore"', 'data-pc="b-uninstall"', 'data-pc="auto"',
+                   'data-pc="t-autorepair"', 'data-pc="v-update"', 'data-pc="v-failed"', 'data-pc="v-app"',
+                   "Repair everything", "Changelog", "Logs", "Pause 1 h", "Copy diagnostics", "Restore original",
+                   "Uninstall", "Update now", "Open download page", "/changelog", "/logs", "/setting",
+                   "Auto-update", "Auto-repair", "Start watcher", "Check for update", "Run agent now", "Diagnose"):
+        check(marker in pjs, "panel.js v0.2.4 marker: " + marker)
+    for gone in ("__FA__", "__PT__", "Madium", "madium"):
+        check(gone not in pjs, "panel.js should not contain " + gone)
+    node = shutil.which("node")
+    if node:
+        r = subprocess.run([node, "--check", os.path.join(HERE, "panel.js")],
+                           capture_output=True, text=True, timeout=60, creationflags=core.NO_WINDOW)
+        check(r.returncode == 0, "node --check panel.js: " + (r.stderr or "")[:300])
+    for name in ("update", "pause", "restore", "repair", "diagnose", "agent_run", "check_update",
+                 "start_watcher", "uninstall"):
+        check(name in pb.ACTIONS, "action registered: " + name)
+    check(pb.ACTIONS["update"] == "crack.update_requested" and pb.ACTIONS["pause"] == "crack.pause_until"
+          and pb.ACTIONS["restore"] == "crack.restore_requested", "action keys")
+    check("crack.auto_update" in pb.SETTING_KEYS and "crack.auto_repair" in pb.SETTING_KEYS, "setting keys")
+    check("crack_ui.js" in ap.UPDATE_FILES, "auto-update covers crack_ui.js")
+
+    with tempfile.TemporaryDirectory(prefix="pot_test_v024_") as td:
+        pot = os.path.join(td, "PotassiumDir")
+        cfg = os.path.join(td, "Config")
+        os.makedirs(os.path.join(pot, "bin"))
+        os.makedirs(cfg)
+        for rel in core.REQUIRED_FILES:
+            with open(core.rel_path(pot, rel), "wb") as f:
+                f.write(("fake " + rel).encode())
+        hashes = os.path.join(td, "hashes.json")
+        with open(hashes, "w", encoding="utf-8") as f:
+            json.dump({"files": {rel: {"sha256": core.sha256_file(core.rel_path(pot, rel)), "size": 1}
+                                 for rel in core.REQUIRED_FILES}}, f)
+        hosts = os.path.join(td, "hosts")
+        with open(hosts, "w", encoding="utf-8") as f:
+            f.write("127.0.0.1 localhost\n")
+        user_bin = os.path.join(td, "user.bin")
+        with open(user_bin, "w", encoding="utf-8") as f:
+            json.dump({"jwt": core.fake_jwt("local"), "username": "local"}, f)
+        rel_json = os.path.join(td, "release.json")
+        with open(rel_json, "w", encoding="utf-8") as f:
+            json.dump({"tag_name": "v0.2.4", "body": "# Potassium Crack v0.2.4\n- Same panel as Madium"}, f)
+        env_keys = ("POTASSIUM_CHANGELOG_URL", "POTASSIUM_CRACK_SETTINGS")
+        saved_env = {k: os.environ.get(k) for k in env_keys}
+        os.environ["POTASSIUM_CHANGELOG_URL"] = "file:///" + rel_json.replace("\\", "/")
+        os.environ["POTASSIUM_CRACK_SETTINGS"] = os.path.join(cfg, "potassium-crack-settings.json")
+        attrs = ["CONFIG_DIR", "CRACK_SETTINGS_FILE", "SETTINGS_FILE", "WATCH_FILE", "AGENT_FILE", "PID_FILE",
+                 "POT_DIR", "USER_BIN", "HASHES_FILE", "HOSTS_FILE", "CA_CERT", "verify"]
+        saved = {a: getattr(core, a) for a in attrs}
+        try:
+            fake_rep = {"ok": False, "patched": False, "crack_version": core.CRACK_VERSION, "checks": {},
+                        "files": {}, "missing": [], "hash_bad": [], "hosts": {"ok": False, "mapped": []},
+                        "ca": {"ok": False}, "server": {"running": False}, "problems": [],
+                        "potassium": {"app_version": "1.8.1.0", "gui_name": "PotassiumDir"}}
+            core.verify = lambda *a, **k: dict(fake_rep)
+            opts = pb.parse_args([
+                "--config-dir", cfg, "--pot-dir", pot, "--repo-dir", HERE,
+                "--panel-js", os.path.join(HERE, "panel.js"), "--user-bin", user_bin,
+                "--hashes-file", hashes, "--hosts-file", hosts, "--no-cdp", "--no-spawn", "--once",
+            ])
+            bridge = pb.Bridge(opts)
+            bridge.token = "tok-v024"
+            bridge.autopatch_log = os.path.join(td, "autopatch.log")
+            bridge.log_file = os.path.join(td, "potassium-panel.log")
+            with open(bridge.autopatch_log, "w", encoding="utf-8") as f:
+                f.write("line one\nline two\n\nline three\n")
+            with open(bridge.log_file, "w", encoding="utf-8") as f:
+                f.write("panel one\npanel two\n")
+            logs = bridge.tail_logs()
+            check(logs["ok"] and logs["lines"][-1] == "panel two" and "line three" in logs["lines"]
+                  and len(logs["lines"]) == 5, "tail_logs: " + str(logs["lines"]))
+            ch = bridge.changelog()
+            check(ch["ok"] and "Same panel as Madium" in ch["body"] and ch["version"] == "v0.2.4",
+                  "changelog file: " + str(ch))
+            res = bridge.do_setting("crack.auto_update", False)
+            check(res and res["ok"] and core.load_settings().get("crack.auto_update") is False, "do_setting auto_update")
+            check(bridge.do_setting("crack.nope", True) is None, "unknown setting refused")
+            res = bridge.do_action("pause")
+            pu = int(res.get("value") or 0)
+            check(res["ok"] and pu > time.time() + 3000 and pu <= time.time() + 3601, "pause on: " + str(res))
+            res2 = bridge.do_action("pause")
+            check(res2["ok"] and res2["value"] == 0, "pause off: " + str(res2))
+            res3 = bridge.do_action("update")
+            check(res3["ok"] and res3["key"] == "crack.update_requested", "update action")
+            check(bridge.do_action("nope") is None, "unknown action refused")
+            core.update_settings(**{"crack.pause_until": int(time.time()) + 600})
+            with open(bridge.watch_file, "w", encoding="utf-8") as f:
+                json.dump({"version": core.CRACK_VERSION, "ts": time.time(), "latest": "9.9.9",
+                           "latest_ts": time.time(), "update_ok": True, "update_error": "", "update_ts": time.time(),
+                           "update_available": True}, f)
+            with open(bridge.agent_file, "w", encoding="utf-8") as f:
+                json.dump({"ts": time.time(), "status": "warn", "summary": "hosts missing",
+                           "cases": [{"id": "hosts_missing", "state": "warn", "detail": "the POTASSIUM-CRACK block is missing"}]}, f)
+            st = bridge.build_status()
+            check(st["update"]["available"] is True and st["update"]["latest"] == "9.9.9"
+                  and st["update"]["ok"] is True and st["update"]["local"] == core.CRACK_VERSION,
+                  "status update block: " + str(st.get("update")))
+            check(st["pause_until"] > time.time() + 300, "status pause_until: " + str(st.get("pause_until")))
+            check(st["failed"] and "block is missing" in st["failed"]["reason"], "status failed: " + str(st.get("failed")))
+            check(st["releases_url"].endswith("/potassium-crack/releases/latest"), "status releases_url")
+            srv = pb.ControlServer(("127.0.0.1", 0), pb.ControlHandler, bridge)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th.start()
+            try:
+                base = "http://127.0.0.1:%d" % port
+                def call(path, method="GET", body=None, token="tok-v024"):
+                    req = urllib.request.Request(base + path, method=method, data=body)
+                    if token:
+                        req.add_header("X-Panel-Token", token)
+                    if body is not None:
+                        req.add_header("Content-Type", "application/json")
+                    try:
+                        with urllib.request.urlopen(req, timeout=5) as r:
+                            return r.status, json.loads(r.read().decode("utf-8"))
+                    except urllib.error.HTTPError as e:
+                        return e.code, json.loads(e.read().decode("utf-8"))
+                code, j = call("/logs", token="")
+                check(code == 401, "logs needs the token: %s" % code)
+                code, j = call("/logs")
+                check(code == 200 and "panel two" in j["lines"][-1], "GET /logs: %s %s" % (code, j))
+                code, j = call("/changelog")
+                check(code == 200 and j["ok"] and "Same panel" in j["body"], "GET /changelog: %s %s" % (code, j))
+                code, j = call("/setting?name=crack.auto_repair", "POST", json.dumps({"value": False}).encode())
+                check(code == 200 and j["ok"] and j["value"] is False
+                      and core.load_settings().get("crack.auto_repair") is False, "POST /setting: %s %s" % (code, j))
+                code, j = call("/setting?name=crack.bad", "POST", json.dumps({"value": True}).encode())
+                check(code == 400, "POST /setting unknown: %s" % code)
+                code, j = call("/action?name=pause", "POST", b"{}")
+                check(code == 200 and j["ok"] and j["value"] == 0, "POST /action pause: %s %s" % (code, j))
+                code, j = call("/action?name=restore", "POST", b"{}")
+                check(code == 200 and j["ok"] and j["key"] == "crack.restore_requested", "POST /action restore: %s" % code)
+                code, j = call("/action?name=update", "POST", b"{}")
+                check(code == 200 and j["ok"] and core.load_settings().get("crack.update_requested"),
+                      "POST /action update: %s %s" % (code, j))
+            finally:
+                srv.shutdown()
+                srv.server_close()
+        finally:
+            for a, v in saved.items():
+                setattr(core, a, v)
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
 TESTS = [
     ("hosts_text", test_hosts_text),
     ("hosts_file", test_hosts_file),
@@ -1829,6 +2020,8 @@ TESTS = [
     ("agent_auth_error", test_agent_auth_error),
     ("auth_guard_panel", test_auth_guard_panel),
     ("ui_docs", test_ui_docs),
+    ("pause_autorepair", test_pause_autorepair),
+    ("panel_v024", test_panel_v024),
 ]
 
 

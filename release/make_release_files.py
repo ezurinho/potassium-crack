@@ -15,7 +15,7 @@ import shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
-VERSION = "0.2.3"
+VERSION = "0.2.4"
 REPO_URL = "https://github.com/ezurinho/potassium-crack"
 DOWNLOAD_URL = REPO_URL + "/releases/latest/download/"
 EXES = ["PotassiumAutoPatch.exe", "Installer-Potassium.exe", "Arreglar-Potassium.exe", "PotassiumPatcherCLI.exe"]
@@ -145,8 +145,9 @@ def make_release(hashes_path=None, root=None, version=VERSION):
     with open(version_path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(ver, f, indent=2)
     notes_path = os.path.join(root, "notes_v%s.md" % version)
-    with open(notes_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(build_notes(version))
+    if not os.path.isfile(notes_path):
+        with open(notes_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(build_notes(version))
     for src, name in ((version_path, "version.json"), (notes_path, "notes_v%s.md" % version)):
         dst = os.path.join(dist, name)
         if os.path.abspath(src) != os.path.abspath(dst):
