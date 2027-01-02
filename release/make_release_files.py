@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Write the release files for Potassium Crack from build_hashes.json.
 
-- version.json: version 0.2.3, files with sha256/size/url for GitHub releases.
-- notes_v0.2.2.md: short English release notes.
+- version.json: version, files with sha256/size/url for GitHub releases.
+- notes_v<version>.md: short English release notes (kept when the file exists).
 - dist\\: copy the exes and sources.
 
-Usage: python make_release_files.py [--hashes PATH] [--root DIR] [--version 0.2.3]
+Usage: python make_release_files.py [--hashes PATH] [--root DIR] [--version X.Y.Z]
 """
 import argparse
 import hashlib
@@ -15,7 +15,7 @@ import shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
-VERSION = "0.2.5"
+VERSION = "0.2.6"
 REPO_URL = "https://github.com/ezurinho/potassium-crack"
 DOWNLOAD_URL = REPO_URL + "/releases/latest/download/"
 EXES = ["PotassiumAutoPatch.exe", "Installer-Potassium.exe", "Arreglar-Potassium.exe", "PotassiumPatcherCLI.exe"]

@@ -7,6 +7,8 @@ has Versions\\version-*\\ClientSettings) and writes ClientAppSettings.json
 there.
 
 Rules:
+  * also finds fresh installs: a version folder with RobloxPlayerBeta.exe or
+    Madium.version counts even when ClientSettings does not exist yet;
   * keep the user keys that are already in the file (merge, never wipe);
   * save the original file once as ClientAppSettings.json.crack-orig;
   * write the JSON atomically (tmp + os.replace);
@@ -98,6 +100,16 @@ def _program_dirs():
     return out
 
 
+VERSION_MARKERS = ("RobloxPlayerBeta.exe", "Madium.version")
+
+
+def _has_version_marker(folder):
+    for name in VERSION_MARKERS:
+        if os.path.isfile(os.path.join(folder, name)):
+            return True
+    return False
+
+
 def _version_dirs(root):
     out = []
     try:
@@ -105,14 +117,21 @@ def _version_dirs(root):
     except OSError:
         return out
     for name in names:
-        d = os.path.join(root, name, "ClientSettings")
-        if os.path.isdir(d):
+        vdir = os.path.join(root, name)
+        if not os.path.isdir(vdir):
+            continue
+        d = os.path.join(vdir, "ClientSettings")
+        if os.path.isdir(d) or _has_version_marker(vdir):
             out.append(d)
     return out
 
 
 def detect_dirs():
-    """Return every existing ClientSettings folder of every Roblox install."""
+    """Return every ClientSettings folder of every Roblox install.
+
+    A version folder that has RobloxPlayerBeta.exe or Madium.version counts
+    even when ClientSettings does not exist yet, so fresh installs work too.
+    """
     dirs = []
     seen = set()
 
@@ -122,6 +141,11 @@ def detect_dirs():
         if key in seen:
             return
         if os.path.isdir(path):
+            seen.add(key)
+            dirs.append(path)
+            return
+        parent = os.path.dirname(path)
+        if os.path.basename(path) == "ClientSettings" and os.path.isdir(parent) and _has_version_marker(parent):
             seen.add(key)
             dirs.append(path)
 
@@ -212,6 +236,9 @@ def _apply_one(folder, preset):
     orig = path + BACKUP_SUFFIX
     res = {"dir": folder, "ok": False}
     if preset == "default":
+        if not os.path.isdir(folder):
+            res.update({"ok": True, "unchanged": True})
+            return res
         if os.path.isfile(orig):
             tmp = path + ".tmp"
             shutil.copyfile(orig, tmp)
@@ -222,10 +249,21 @@ def _apply_one(folder, preset):
         cur = _load_settings(path)
         if cur is not None and MARK_KEY in cur:
             os.remove(path)
+            try:
+                if not os.listdir(folder):
+                    os.rmdir(folder)
+            except OSError:
+                pass
             res.update({"ok": True, "removed": True})
             return res
         res.update({"ok": True, "unchanged": True})
         return res
+    if not os.path.isdir(folder):
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except OSError as e:
+            res["error"] = str(e)
+            return res
     cur = _load_settings(path)
     if (os.path.isfile(path) and not os.path.isfile(orig)
             and not (isinstance(cur, dict) and MARK_KEY in cur)):
@@ -260,7 +298,7 @@ def apply_preset(preset, config_dir=None, state_file=None, dirs=None):
     bad = [r for r in results if not r.get("ok")]
     ok = bool(good) if targets else False
     if ok or not targets:
-        save_state(preset, state_file=state_file, extra={"dirs": len(good)})
+        save_state(preset, state_file=state_file or default_state_path(config_dir), extra={"dirs": len(good)})
     out = {
         "ok": ok,
         "preset": preset,

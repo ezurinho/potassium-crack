@@ -2,7 +2,7 @@
 
 Local auth server for Potassium 2.7.x on Windows. No sign in, no VPN, no real account. Made by Ezur746.
 
-Current version: **0.2.5** (Roblox presets in the Crack panel: Max FPS, Low ping, Low graphics, D3D11, All and Restore, for any Roblox install; faster auto-update: check every 25 s, retry 15 s, auto-restart of server, panel and watcher; kept from v0.2.4: same Crack panel as Madium, Update row, Changelog, Logs, Copy diagnostics, Pause 1 h, Restore original and the Update now flow; kept from v0.2.3: EC P-256 local CA, CA trusted in CurrentUser + LocalMachine Root, self-update hashes, auth safety guard).
+Current version: **0.2.6** (Crack presets in the panel: Full auto, Lite and Manual for `crack.auto_update` + `crack.auto_repair`; Roblox presets now work on fresh installs without a `ClientSettings` folder; the saved preset state follows the configured Config folder; auto-update restarts the panel and watcher when `fflags_presets.py` changes; kept from v0.2.5: Roblox presets in the Crack panel (Max FPS, Low ping, Low graphics, D3D11, All, Restore) for any Roblox install, faster auto-update (check every 25 s, retry 15 s, auto-restart of server, panel and watcher); kept from v0.2.4: same Crack panel as Madium, Update row, Changelog, Logs, Copy diagnostics, Pause 1 h, Restore original and the Update now flow; kept from v0.2.3: EC P-256 local CA, CA trusted in CurrentUser + LocalMachine Root, self-update hashes, auth safety guard).
 
 Potassium is a Tauri app (`Potassium.exe`) plus an executor (`bin\Potassium.dll`). It logs in over HTTPS and then opens a TLS WebSocket to `auth-3430394859384.potassium.pro` to unlock scripts. This crack answers both on your own PC.
 
@@ -40,11 +40,11 @@ Roblox must never show the executor "Authentication Error" dialog and must never
 | `authsrv.py` | Local auth server launcher. Imports `..\https\api_server.py` and `..\wss\wss_auth.py` and puts one TLS listener on port 443. |
 | `crack_ui.js` | Crack panel source (plain JS, `data-mc` attributes, no framework). |
 | `panel_bridge.py` | Hidden in-app panel helper: injects the attach guard and `panel.js` into the Potassium window through WebView2 CDP, pushes the auth flag every poll and serves the local control API on `127.0.0.1:18445` with a random token. |
-| `panel.js` | In-app **Crack** button and panel (same design as Madium: status rows with Auth and warning banner, Diagnose, Repair everything, Run agent now, Check for update, Changelog, Logs, Auto-update, Pause 1 h, Copy diagnostics, Auto-repair, Restore original, Uninstall). |
+| `panel.js` | In-app **Crack** button and panel (same design as Madium: status rows with Auth and warning banner, Diagnose, Repair everything, Run agent now, Check for update, Changelog, Logs, Auto-update, Pause 1 h, Copy diagnostics, Auto-repair, Roblox presets, Crack presets, Restore original, Uninstall). |
 | `hashes.json` | Expected SHA-256 for the Potassium install files (with accepted/known hashes for the live 2.7.6 files) and the `/hashes` map for the local API. |
 | `version.json` | Update manifest template for GitHub releases. |
-| `notes_v0.2.5.md` | Release notes for the current version. `notes_v0.2.4.md` and `notes_v0.2.3.md` have the older notes. |
-| `fflags_presets.py` | Roblox Fast Flags presets: finds any Roblox install and writes `ClientAppSettings.json` safely (backup, merge, restore). |
+| `notes_v0.2.6.md` | Release notes for the current version. `notes_v0.2.5.md`, `notes_v0.2.4.md` and `notes_v0.2.3.md` have the older notes. |
+| `fflags_presets.py` | Roblox Fast Flags presets: finds any Roblox install and writes `ClientAppSettings.json` safely (backup, merge, restore). Creates `ClientSettings` for fresh installs when the version folder has `RobloxPlayerBeta.exe` or `Madium.version`. |
 | `certstore.py` | Silent CryptoAPI Root store helper: add/find/remove the CA in CurrentUser Root and LocalMachine Root (`--machine`). No window, no certutil. |
 | `installer/PotassiumSetup.py` | Installer and repair app: fake `user.bin`, single auth-host block, CA in CurrentUser Root and LocalMachine Root, hidden server, watcher, WebView2 CDP policy and panel bridge. GUI has Install and Repair buttons. `--repair`, `--silent`, `--test DIR` modes. |
 | `fix/Arreglar-Potassium.py` | Fallback one-click fix and diagnose. Never closes Potassium unless `--close`. Version guard keeps a newer crack. `--silent` and `--test DIR` modes. |
@@ -54,7 +54,7 @@ Roblox must never show the executor "Authentication Error" dialog and must never
 
 Runtime files (created on demand):
 
-- `%LOCALAPPDATA%\Potassium\Crack\` - runtime files (`authsrv.py`, `potassium_core.py`, `potassium_autopatch.py`, `api_server.py`, `wss_auth.py`, `certs.py`, `certstore.py`, `static_key.json`, `ca.crt`, `server.crt`, `server.key`, `crack_ui.js`, `panel_bridge.py`, `panel.js`, `hashes.json`, `PotassiumAutoPatch.exe`).
+- `%LOCALAPPDATA%\Potassium\Crack\` - runtime files (`authsrv.py`, `potassium_core.py`, `potassium_autopatch.py`, `api_server.py`, `wss_auth.py`, `certs.py`, `certstore.py`, `static_key.json`, `ca.crt`, `server.crt`, `server.key`, `crack_ui.js`, `panel_bridge.py`, `panel.js`, `fflags_presets.py`, `hashes.json`, `PotassiumAutoPatch.exe`).
 - `%LOCALAPPDATA%\Potassium\Crack\Backups\` - one copy of each original Potassium file, `hosts.orig` and `user.bin.orig`.
 - `%LOCALAPPDATA%\Potassium\Crack\setup.log`, `fix.log`, `autopatch.log`, `autopatch_state.json`, `crack_version.json`, `agent_memory.json` - logs and watcher files.
 - `%LOCALAPPDATA%\Potassium\Config\potassium-auth-verified.json` - WSS auth verified state (`ok`, `ts`, `dll_sha`, `by`, `reason`).
@@ -68,6 +68,7 @@ Runtime files (created on demand):
 - `%LOCALAPPDATA%\Potassium\Config\potassium-live-hashes.json` - cached live `/hashes` list (30 min throttle, 3 s timeout).
 - `%LOCALAPPDATA%\Potassium\Config\potassium-webview2-policy.json` - previous WebView2 policy value for restore.
 - `%LOCALAPPDATA%\Potassium\Config\potassium-panel.pid`, `potassium-panel.log`, `potassium-panel-token` - panel bridge pid, log and API token.
+- `%LOCALAPPDATA%\Potassium\Config\fflags_state.json` - saved Roblox preset (`preset`, `updated`, `dirs`).
 - `%LOCALAPPDATA%\Potassium\Config\potassium-authsrv.pid` - server PID and version.
 - `%LOCALAPPDATA%\Potassium\Config\potassium-authsrv.log` - launcher log.
 - `%APPDATA%\com.pot.potassium-tauri\user.bin` and `user.bin.bak` - fake local session (username `local`, 10-year JWT).
@@ -169,7 +170,7 @@ A small **Crack** button at the bottom right opens the panel (`Crack •` when a
 - **Hosts**: `on · 1 name to 127.0.0.1` or `off · block missing`.
 - **Certificate**: `trusted` or the detail with the hint `CA not trusted in LocalMachine Root (run Repair as admin)`.
 - **Auto-patch**: `running · checked 3s ago · v0.2.4` or `not running · last check 5m ago`.
-- **Update**: `ok · latest v0.2.4`, `v0.2.5 is out (you have v0.2.4)` or `failed: ...`.
+- **Update**: `ok · latest v0.2.6`, `v0.2.7 is out (you have v0.2.6)` or `failed: ...`.
 - **Agent**: status and summary from the agent report (`all good`, `fixed: ...`, `needs manual: ...`).
 - **Failed**: the last problem the agent could not fix, or `none`.
 - **Learned**: best fix per problem with its ok/total record.
@@ -184,6 +185,7 @@ A small **Crack** button at the bottom right opens the panel (`Crack •` when a
 - **Logs**: last lines of `autopatch.log` and `potassium-panel.log`.
 - **Start watcher**: shown when the heartbeat is stale; starts the watcher and waits for the heartbeat.
 - **Auto-update** toggle (`crack.auto_update`).
+- **Roblox presets** (Max FPS, Low ping, Low graphics, D3D11, All, Restore) and **Crack presets** (Full auto, Lite, Manual): see below.
 - **Pause 1 h**: pauses auto-repair for one hour (`crack.pause_until`); the button shows `Paused 42m` and clicking again resumes.
 - **Copy diagnostics**: copies a short status + log summary to the clipboard.
 - **Restore original** and **Uninstall** (both ask to click again to confirm).
@@ -212,11 +214,22 @@ The Crack panel has a **Roblox presets** row with six buttons: **Max FPS**, **Lo
 How it works (`fflags_presets.py`):
 
 - It finds every Roblox install on the PC: `%LOCALAPPDATA%\Roblox`, `Fishstrap`, `Bloxstrap`, `Froststrap`, `Voidstrap`, `Hydroxide`, `C:\Program Files\Roblox` and any other folder with `Versions\version-*\ClientSettings`. Nothing is hardcoded to one PC or one version.
+- A version folder that has `RobloxPlayerBeta.exe` or `Madium.version` counts even when `ClientSettings` does not exist yet; the folder is created on the first preset and removed again by **Restore** when it is empty.
 - In each `ClientSettings` folder it writes `ClientAppSettings.json`. Before the first write it copies the original to `ClientAppSettings.json.crack-orig`.
 - It merges: your own keys stay, the preset keys are added, and `_CrackPreset` records the active preset id.
 - Files are written atomically (tmp file + replace). Folders that cannot be written are skipped, not fatal.
 - **Restore** puts `ClientAppSettings.json.crack-orig` back and removes the backup. If there is no backup and the file only has our keys, it deletes the file.
-- The active preset is saved in `Config\fflags_state.json`. The watcher re-applies it on start and when a new Roblox version folder appears.
+- The active preset is saved in `Config\fflags_state.json` (or the Config folder passed with `--config-dir`). The watcher re-applies it on start and when a new Roblox version folder appears.
+
+## Crack presets
+
+The **Crack presets** row sets both real crack settings in one click and highlights the active preset:
+
+- **Full auto**: Auto-update on and Auto-repair on.
+- **Lite**: Auto-update on and Auto-repair off.
+- **Manual**: Auto-update off and Auto-repair off.
+
+The buttons, the checkboxes and `/status` read the same `crack.auto_update` and `crack.auto_repair` keys, so they always agree.
 
 Panel API: `GET /fflags` returns the state and the folder list; `POST /fflags/apply` with `{"preset": "fps"}` applies one preset. Both need the `X-Panel-Token` header like the other endpoints.
 

@@ -33,7 +33,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.2.5"
+VERSION = "0.2.6"
 DEFAULT_CDP_PORT = 9333
 DEFAULT_API_PORT = 18445
 DEFAULT_API_HOST = "127.0.0.1"

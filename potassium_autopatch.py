@@ -295,6 +295,9 @@ def self_update(state, check_only=False):
             state["restart"] = True
         if "panel_bridge.py" in changed or "panel.js" in changed or "crack_ui.js" in changed:
             state["restart_panel"] = True
+        if "fflags_presets.py" in changed:
+            state["restart_panel"] = True
+            state["restart"] = True
         save_state(state)
     return state
 

@@ -5,7 +5,7 @@
   if (window.__pcPanel || window.__pcPanelLoading) return;
   window.__pcPanelLoading = true;
 
-  var VERSION = "0.2.5";
+  var VERSION = "0.2.6";
   var API = window.__PC_API__ || "http://127.0.0.1:18445";
   var POLL_MS = 2000;
   var S = { status: null, down: false, busy: false, open: false, timer: null, version: VERSION, newer: "" };
@@ -184,6 +184,13 @@
           '<button type="button" class="pc-b" data-pc="ff-default">Restore</button>' +
         '</div>' +
         '<div class="pc-v" data-pc="v-fflags">Roblox presets: no preset</div>' +
+        '<div class="pc-sec">Crack presets</div>' +
+        '<div class="pc-row" data-pc="cp-row">' +
+          '<button type="button" class="pc-b" data-pc="cp-full">Full auto</button>' +
+          '<button type="button" class="pc-b" data-pc="cp-lite">Lite</button>' +
+          '<button type="button" class="pc-b" data-pc="cp-manual">Manual</button>' +
+        '</div>' +
+        '<div class="pc-v" data-pc="v-crackpreset">Crack presets: no preset</div>' +
         '<div class="pc-out" data-pc="out" role="log" aria-live="polite" aria-label="Crack log"></div>' +
       '</div>';
   }
@@ -246,9 +253,36 @@
     var chk = function (name, v) { var e = el(name); if (e) e.checked = !!v; };
     chk("auto", s["crack.auto_update"] !== false);
     chk("t-autorepair", s["crack.auto_repair"] !== false);
+    applyCrackPresetState(s);
     var pu = Number((st && st.pause_until) || 0);
     var pb = el("b-pause");
     if (pb) pb.textContent = pu ? "Paused " + fmtDur(pu - Date.now() / 1000) : "Pause 1 h";
+  }
+
+  var CRACK_PRESETS = {
+    full: { label: "Full auto", auto_update: true, auto_repair: true },
+    lite: { label: "Lite", auto_update: true, auto_repair: false },
+    manual: { label: "Manual", auto_update: false, auto_repair: false }
+  };
+  function crackPresetFromSettings(s) {
+    var au = s["crack.auto_update"] !== false, ar = s["crack.auto_repair"] !== false;
+    if (au && ar) return "full";
+    if (au && !ar) return "lite";
+    if (!au && !ar) return "manual";
+    return "";
+  }
+  function applyCrackPresetState(s) {
+    var cur = crackPresetFromSettings(s || {});
+    var v = el("v-crackpreset");
+    if (v) {
+      var txt = cur ? ("Crack presets: active \u00b7 " + CRACK_PRESETS[cur].label) : "Crack presets: custom";
+      if (v.textContent !== txt) v.textContent = txt;
+    }
+    var ids = { "cp-full": "full", "cp-lite": "lite", "cp-manual": "manual" };
+    Object.keys(ids).forEach(function (id) {
+      var b = el(id);
+      if (b) { if (cur === ids[id]) b.classList.add("pc-on"); else b.classList.remove("pc-on"); }
+    });
   }
 
   function applyFab(st) {
@@ -751,6 +785,21 @@
     });
   }
 
+  function setCrackPreset(id) {
+    var p = CRACK_PRESETS[id];
+    if (!p) return Promise.resolve();
+    logLine("Applying crack preset: " + p.label + "\u2026");
+    return postSetting("crack.auto_update", p.auto_update).then(function () {
+      return postSetting("crack.auto_repair", p.auto_repair);
+    }).then(function () {
+      logLine("Crack preset " + p.label + " on.", "pc-ok");
+      return refresh();
+    }, function (e) {
+      logLine("Could not apply the crack preset: " + (e && e.message ? e.message : e), "pc-bad");
+      return refresh();
+    });
+  }
+
   function setSetting(key, value) {
     return postSetting(key, value).then(function () { return refresh(); }, function (e) {
       logLine("Could not save the setting: " + (e && e.message ? e.message : e), "pc-bad");
@@ -795,6 +844,9 @@
     var ffIds = { "ff-fps": "fps", "ff-ping": "ping", "ff-low": "low", "ff-d3d11": "d3d11", "ff-max": "max", "ff-default": "default" };
     Object.keys(ffIds).forEach(function (id) {
       on(id, function () { run(function () { return setPreset(ffIds[id]); }); });
+    });
+    Object.keys(CRACK_PRESETS).forEach(function (id) {
+      on("cp-" + id, function () { run(function () { return setCrackPreset(id); }); });
     });
     on("b-logs", function () { run(showLogs); });
     on("b-copydiag", function () { run(copyDiag); });

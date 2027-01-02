@@ -1106,6 +1106,22 @@ def test_self_update():
             ap._download = lambda url, timeout=60: (_ for _ in ()).throw(OSError("offline"))
             state4 = ap.self_update({"update_check": 0})
             check(state4.get("latest") is None, "offline manifest ignored")
+            ff_blob = b"# new fflags\n"
+            manifest3 = {"version": "0.2.1", "files": {"fflags_presets.py": {
+                "sha256": core.sha256(ff_blob), "url": "https://example.invalid/fflags_presets.py"}}}
+            ap.UPDATE_FILES = ("fflags_presets.py",)
+            ap.UPDATE_MANIFEST = "https://example.invalid/manifest3"
+            ap._download = lambda url, timeout=60: {
+                "https://example.invalid/manifest3": json.dumps(manifest3).encode(),
+                "https://example.invalid/fflags_presets.py": ff_blob,
+            }[url]
+            with open(ap.VERSION_FILE, "w", encoding="utf-8") as f:
+                json.dump({"version": "0.2.0"}, f)
+            state5 = ap.self_update({"update_check": 0})
+            check(state5.get("restart_panel") is True and state5.get("restart") is True
+                  and not state5.get("restart_server"), "fflags_presets change restarts panel and watcher")
+            with open(os.path.join(td, "fflags_presets.py"), "rb") as f:
+                check(f.read() == ff_blob, "fflags_presets downloaded")
         finally:
             (ap.WORK, ap.LOG, ap.STATE, ap.VERSION_FILE, ap.UPDATE_MANIFEST, ap.UPDATE_FILES, ap._download) = saved
 
@@ -1856,7 +1872,10 @@ def test_panel_v024():
                    "Auto-update", "Auto-repair", "Start watcher", "Check for update", "Run agent now", "Diagnose",
                    'data-pc="ff-fps"', 'data-pc="ff-ping"', 'data-pc="ff-low"', 'data-pc="ff-d3d11"',
                    'data-pc="ff-max"', 'data-pc="ff-default"', 'data-pc="v-fflags"', "/fflags", "/fflags/apply",
-                   "Roblox presets", "applyFflags", "setPreset", "Max FPS", "Low ping", "Low graphics", "D3D11"):
+                   "Roblox presets", "applyFflags", "setPreset", "Max FPS", "Low ping", "Low graphics", "D3D11",
+                   'data-pc="cp-full"', 'data-pc="cp-lite"', 'data-pc="cp-manual"', 'data-pc="v-crackpreset"',
+                   "Crack presets", "Full auto", "Lite", "Manual", "setCrackPreset", "applyCrackPresetState",
+                   "crackPresetFromSettings", "CRACK_PRESETS"):
         check(marker in pjs, "panel.js marker: " + marker)
     for gone in ("__FA__", "__PT__", "Madium", "madium"):
         check(gone not in pjs, "panel.js should not contain " + gone)
@@ -1983,6 +2002,17 @@ def test_panel_v024():
                       and core.load_settings().get("crack.auto_repair") is False, "POST /setting: %s %s" % (code, j))
                 code, j = call("/setting?name=crack.bad", "POST", json.dumps({"value": True}).encode())
                 check(code == 400, "POST /setting unknown: %s" % code)
+                code, j = call("/setting?name=crack.auto_update", "POST", json.dumps({"value": False}).encode())
+                check(code == 200 and j["ok"] and core.load_settings().get("crack.auto_update") is False,
+                      "POST /setting auto_update false: %s %s" % (code, j))
+                st_manual = bridge.build_status()
+                check(st_manual["settings"].get("crack.auto_update") is False
+                      and st_manual["settings"].get("crack.auto_repair") is False, "status manual preset settings")
+                code, j = call("/setting?name=crack.auto_update", "POST", json.dumps({"value": True}).encode())
+                code2, j2 = call("/setting?name=crack.auto_repair", "POST", json.dumps({"value": True}).encode())
+                st_full = bridge.build_status()
+                check(code == 200 and code2 == 200 and st_full["settings"].get("crack.auto_update") is True
+                      and st_full["settings"].get("crack.auto_repair") is True, "status full auto preset settings")
                 code, j = call("/action?name=pause", "POST", b"{}")
                 check(code == 200 and j["ok"] and j["value"] == 0, "POST /action pause: %s %s" % (code, j))
                 code, j = call("/action?name=restore", "POST", b"{}")
@@ -2175,6 +2205,41 @@ def test_fflags_presets():
                   "new version got the saved preset")
             ff.apply_preset("default")
             check(ff.reapply_saved().get("skipped") == "no saved preset", "nothing to re-apply after default")
+            # config_dir is honored for the saved state file
+            cfgx = os.path.join(td, "cfg_custom")
+            os.makedirs(cfgx)
+            env_state = os.environ.pop("POTASSIUM_FFLAGS_STATE")
+            try:
+                with open(env_state, encoding="utf-8") as f:
+                    before_env = json.load(f)
+                res = ff.apply_preset("fps", config_dir=cfgx)
+                check(res["ok"], "apply with config_dir: " + str(res)[:200])
+                stx = os.path.join(cfgx, "fflags_state.json")
+                check(os.path.isfile(stx), "state saved under config_dir")
+                with open(stx, encoding="utf-8") as f:
+                    check(json.load(f)["preset"] == "fps", "config_dir state preset")
+                with open(env_state, encoding="utf-8") as f:
+                    check(json.load(f) == before_env, "env state untouched when config_dir given")
+                ff.apply_preset("default", config_dir=cfgx)
+            finally:
+                os.environ["POTASSIUM_FFLAGS_STATE"] = env_state
+            # fresh install without ClientSettings: version folder has RobloxPlayerBeta.exe
+            fresh = os.path.join(la, "Roblox", "Versions", "version-fresh")
+            os.makedirs(fresh)
+            with open(os.path.join(fresh, "RobloxPlayerBeta.exe"), "wb") as f:
+                f.write(b"MZ")
+            fcs = os.path.join(fresh, "ClientSettings")
+            dirs2 = ff.detect_dirs()
+            check(any(os.path.normcase(os.path.normpath(d)) == os.path.normcase(os.path.normpath(fcs)) for d in dirs2),
+                  "fresh version folder without ClientSettings detected")
+            res = ff.apply_preset("low")
+            ffile = os.path.join(fcs, "ClientAppSettings.json")
+            check(res["ok"] and os.path.isfile(ffile), "ClientSettings created for fresh install")
+            with open(ffile, encoding="utf-8") as f:
+                check(json.load(f)["_CrackPreset"] == "low", "fresh install preset written")
+            res = ff.apply_preset("default")
+            check(res["ok"] and not os.path.exists(ffile), "fresh install file removed on default")
+            check(not os.path.exists(fcs), "empty ClientSettings folder removed on default")
             # no roblox folders at all
             os.environ["LOCALAPPDATA"] = os.path.join(td, "Empty")
             os.environ["ProgramFiles"] = os.path.join(td, "EmptyPF")
