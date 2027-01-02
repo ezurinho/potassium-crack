@@ -35,7 +35,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.2.8"
+VERSION = "0.2.9"
 DEFAULT_CDP_PORT = 9333
 DEFAULT_API_PORT = 18445
 DEFAULT_API_HOST = "127.0.0.1"
@@ -70,9 +70,9 @@ PRESENCE_JS = (
 )
 
 GUARD_JS = r"""(function () {
-  if (window.__PC_GUARD_INSTALLED__ && window.__PC_GUARD_READY__ && window.__PC_GUARD_V2__) return;
+  if (window.__PC_GUARD_INSTALLED__ && window.__PC_GUARD_READY__ && window.__PC_GUARD_V3__) return;
   window.__PC_GUARD_INSTALLED__ = true;
-  window.__PC_GUARD_V2__ = true;
+  window.__PC_GUARD_V3__ = true;
   if (typeof window.__PC_AUTH_OK === "undefined") window.__PC_AUTH_OK = false;
   if (typeof window.__PC_ATTACH_BLOCKED__ !== "number") window.__PC_ATTACH_BLOCKED__ = 0;
   if (typeof window.__PC_AUTO_BLOCKED__ !== "number") window.__PC_AUTO_BLOCKED__ = 0;
@@ -92,6 +92,57 @@ GUARD_JS = r"""(function () {
     }
     if (!args || typeof args !== "object") return false;
     return args.auto === true || args.auto === 1 || args.autoAttach === true || args.auto_attach === true;
+  }
+  function payloadOf(init) {
+    try {
+      var b = init && init.body;
+      if (typeof b === "string") { try { return JSON.parse(b); } catch (e) { return null; } }
+      if (b && typeof TextDecoder !== "undefined") {
+        var u8 = b instanceof Uint8Array ? b : (b instanceof ArrayBuffer ? new Uint8Array(b) : null);
+        if (u8) { try { return JSON.parse(new TextDecoder("utf-8").decode(u8)); } catch (e) { return null; } }
+      }
+    } catch (e) {}
+    return null;
+  }
+  function fakeResponse(kind, data) {
+    var headers = new Headers();
+    headers.set("Content-Type", "application/json");
+    headers.set("Tauri-Response", kind === "ok" ? "ok" : "error");
+    return new Response(JSON.stringify(data === undefined ? null : data), { status: 200, headers: headers });
+  }
+  function wrapFetch() {
+    if (typeof window.fetch !== "function") return false;
+    if (window.fetch.__pcGuard) return true;
+    var orig = window.fetch;
+    function guardedFetch(input, init) {
+      try {
+        var url = typeof input === "string" ? input : ((input && input.url) || "");
+        if (/^https?:\/\/ipc\.localhost\//i.test(url)) {
+          var cmd = "";
+          try { cmd = decodeURIComponent(url.replace(/^https?:\/\/ipc\.localhost\//i, "").split("?")[0]); } catch (e) { cmd = url; }
+          var args = payloadOf(init);
+          if (isAuto(cmd, args)) {
+            window.__PC_AUTO_BLOCKED__ = (window.__PC_AUTO_BLOCKED__ || 0) + 1;
+            try { console.warn("[Potassium Crack] auto attach is removed"); } catch (e) {}
+            return Promise.resolve(fakeResponse("ok", null));
+          }
+          if (isAttach(cmd) && window.__PC_AUTH_OK !== true) {
+            window.__PC_ATTACH_BLOCKED__ = (window.__PC_ATTACH_BLOCKED__ || 0) + 1;
+            try { console.warn("[Potassium Crack] blocked attach: auth not verified"); } catch (e) {}
+            return Promise.resolve(fakeResponse("error", { kind: "message", message: "Auth not verified: attach is blocked" }));
+          }
+        }
+      } catch (e) {}
+      return orig.apply(this, arguments);
+    }
+    guardedFetch.__pcGuard = true;
+    try { window.fetch = guardedFetch; } catch (e) {}
+    try {
+      if (window.fetch !== guardedFetch) {
+        Object.defineProperty(window, "fetch", { value: guardedFetch, configurable: true, writable: true });
+      }
+    } catch (e) {}
+    try { return window.fetch === guardedFetch; } catch (e) { return false; }
   }
   function wrap(obj, key) {
     if (!obj) return false;
@@ -127,6 +178,7 @@ GUARD_JS = r"""(function () {
     try { if (window.__TAURI_INTERNALS__) ok = wrap(window.__TAURI_INTERNALS__, "invoke") || ok; } catch (e) {}
     try { if (window.__TAURI__) ok = wrap(window.__TAURI__, "invoke") || ok; } catch (e) {}
     try { if (window.__TAURI__ && window.__TAURI__.core) ok = wrap(window.__TAURI__.core, "invoke") || ok; } catch (e) {}
+    try { ok = wrapFetch() || ok; } catch (e) {}
     if (ok) window.__PC_GUARD_READY__ = true;
     return ok;
   }

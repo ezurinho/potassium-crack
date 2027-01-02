@@ -5,7 +5,7 @@
   if (window.__pcPanel || window.__pcPanelLoading) return;
   window.__pcPanelLoading = true;
 
-  var VERSION = "0.2.8";
+  var VERSION = "0.2.9";
   var API = window.__PC_API__ || "http://127.0.0.1:18445";
   var POLL_MS = 2000;
   var S = { status: null, down: false, busy: false, open: false, timer: null, version: VERSION, newer: "" };

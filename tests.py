@@ -1720,7 +1720,8 @@ def test_auth_guard_panel():
     guard = pb.GUARD_JS
     for marker in ("__TAURI_INTERNALS__", "__TAURI__", "invoke", "__PC_AUTH_OK", "__PC_ATTACH_BLOCKED__",
                    "__PC_AUTO_BLOCKED__", "Promise.reject", "isAttach", "isAuto", "attach", "auto_attach",
-                   "inject", "attach_pid", "autoOff", "potassium.settings", "Auto attach"):
+                   "inject", "attach_pid", "autoOff", "potassium.settings", "Auto attach", "guardedFetch",
+                   "ipc" + chr(92) + ".localhost", "Tauri-Response", "__PC_GUARD_V3__"):
         check(marker in guard, "guard script marker: " + marker)
     check("repair_client" not in guard and "detach" not in guard, "guard must not block detach/repair_client")
     sync_js = pb.auth_sync_js(False)
@@ -1739,26 +1740,43 @@ def test_auth_guard_panel():
             " getItem: function (k) { return Object.prototype.hasOwnProperty.call(this.data, k) ? this.data[k] : null; },"
             " setItem: function (k, v) { this.data[k] = String(v); } };\n"
             "global.document = { querySelectorAll: function (sel) { return sel === 'label' ? [fakeLabel] : []; } };\n"
+            "var realFetchCalls = [];\n"
+            "window.fetch = function (url, init) { realFetchCalls.push([String(url), String(init && init.body)]);"
+            " return Promise.resolve(new Response('\"real\"', { status: 200, headers: { 'Content-Type': 'application/json',"
+            " 'Tauri-Response': 'ok' } })); };\n"
             "window.__TAURI_INTERNALS__ = { calls: [], invoke: function (cmd, args) { this.calls.push(cmd);"
             " return Promise.resolve('real:' + cmd); } };\n"
             "window.__TAURI__ = { invoke: function (cmd, args) { return window.__TAURI_INTERNALS__.invoke(cmd, args); } };\n"
             + guard + "\n"
             "(async function () {\n"
             "  var r = {};\n"
+            "  function ipc(cmd, payload) { return window.fetch('http://ipc.localhost/' + cmd, { method: 'POST',"
+            " body: JSON.stringify(payload || {}), headers: new Headers({ 'Content-Type': 'application/json' }) }); }\n"
+            "  r.ready = !!window.__PC_GUARD_READY__;\n"
             "  r.auto_removed = await window.__TAURI_INTERNALS__.invoke('attach', { auto: true });\n"
             "  r.auto_removed2 = await window.__TAURI__.invoke('auto_attach', {});\n"
             "  try { await window.__TAURI__.invoke('attach_pid', { pid: 1 }); r.attach_pid = 'allowed'; }"
             " catch (e) { r.attach_pid = 'blocked'; }\n"
             "  try { await window.__TAURI__.invoke('attach', { auto: false }); r.attach = 'allowed'; }"
             " catch (e) { r.attach = 'blocked'; }\n"
+            "  var fr = await ipc('attach', { auto: true });\n"
+            "  r.fetch_auto = { tauri: fr.headers.get('Tauri-Response'), body: await fr.text() };\n"
+            "  var fr2 = await ipc('attach', { auto: false });\n"
+            "  r.fetch_blocked = { tauri: fr2.headers.get('Tauri-Response'), body: await fr2.json() };\n"
             "  r.detach = await window.__TAURI_INTERNALS__.invoke('detach', {});\n"
             "  r.repair = await window.__TAURI_INTERNALS__.invoke('repair_client', {});\n"
             "  r.calls_before = window.__TAURI_INTERNALS__.calls.slice();\n"
             "  r.blocked_before = window.__PC_ATTACH_BLOCKED__;\n"
             "  r.auto_before = window.__PC_AUTO_BLOCKED__;\n"
+            "  r.real_before = realFetchCalls.length;\n"
             "  window.__PC_AUTH_OK = true;\n"
             "  r.auto_verified = await window.__TAURI_INTERNALS__.invoke('attach', { auto: true });\n"
             "  r.attach_ok = await window.__TAURI_INTERNALS__.invoke('attach', { auto: false });\n"
+            "  var fr3 = await ipc('attach', { auto: false });\n"
+            "  r.fetch_real = { tauri: fr3.headers.get('Tauri-Response'), body: await fr3.json() };\n"
+            "  var fr4 = await ipc('attach', { auto: true });\n"
+            "  r.fetch_auto_verified = { tauri: fr4.headers.get('Tauri-Response'), body: await fr4.text() };\n"
+            "  r.real_after = realFetchCalls.slice();\n"
             "  r.calls_after = window.__TAURI_INTERNALS__.calls.slice();\n"
             "  r.auto_after = window.__PC_AUTO_BLOCKED__;\n"
             "  r.settings = JSON.parse(localStorage.getItem('potassium.settings'));\n"
@@ -1771,13 +1789,24 @@ def test_auth_guard_panel():
         r = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=60, creationflags=core.NO_WINDOW)
         check(r.returncode == 0, "node guard test rc=%s %s" % (r.returncode, (r.stderr or "")[:300]))
         out = json.loads((r.stdout or "{}").strip().splitlines()[-1])
+        check(out["ready"] is True, "guard ready with fetch wrap: " + str(out))
         check(out["auto_removed"] is None and out["auto_removed2"] is None, "auto attach removed: " + str(out))
         check(out["attach"] == "blocked" and out["attach_pid"] == "blocked", "attach blocked when not verified: " + str(out))
         check(out["calls_before"] == ["detach", "repair_client"], "detach/repair allowed, attach/auto never invoked: " + str(out))
-        check(out["blocked_before"] == 2 and out["auto_before"] == 2, "blocked counters: " + str(out))
-        check(out["auto_verified"] is None and out["auto_after"] == 3, "auto attach removed when verified: " + str(out))
+        check(out["fetch_auto"]["tauri"] == "ok" and out["fetch_auto"]["body"] == "null", "fetch auto attach removed: " + str(out))
+        check(out["fetch_blocked"]["tauri"] == "error" and out["fetch_blocked"]["body"].get("kind") == "message",
+              "fetch attach blocked when not verified: " + str(out))
+        check(out["blocked_before"] == 3 and out["auto_before"] == 3, "blocked counters: " + str(out))
+        check(out["real_before"] == 0, "blocked calls never hit real fetch: " + str(out))
+        check(out["auto_verified"] is None and out["auto_after"] == 5, "auto attach removed when verified: " + str(out))
         check(out["attach_ok"] == "real:attach" and out["calls_after"] == ["detach", "repair_client", "attach"],
               "manual attach allowed when verified")
+        check(out["fetch_real"]["tauri"] == "ok" and out["fetch_real"]["body"] == "real",
+              "manual fetch attach allowed when verified: " + str(out))
+        check(out["fetch_auto_verified"]["tauri"] == "ok" and out["fetch_auto_verified"]["body"] == "null",
+              "fetch auto attach removed when verified: " + str(out))
+        check(len(out["real_after"]) == 1 and out["real_after"][0][0] == "http://ipc.localhost/attach",
+              "only manual attach reached real fetch: " + str(out))
         check(out["settings"].get("autoAttach") is False and out["label_hidden"] == "none" and out["clicked"] >= 1,
               "auto attach setting forced off and toggle hidden: " + str(out))
     with open(os.path.join(HERE, "panel.js"), encoding="utf-8") as f:
