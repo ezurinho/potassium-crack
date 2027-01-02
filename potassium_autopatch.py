@@ -437,7 +437,11 @@ def reapply_fflags(state, pot_dir=None, force=False):
             save_state(state)
             return state
         dirs = fflags.detect_dirs()
-        if state.get("fflags_sig") == dirs and not force:
+        try:
+            gbs_bad = fflags.gbs_needs_apply(preset)
+        except Exception:
+            gbs_bad = False
+        if state.get("fflags_sig") == dirs and not gbs_bad and not force:
             save_state(state)
             return state
         res = fflags.apply_preset(preset, config_dir=core.CONFIG_DIR)
@@ -445,7 +449,9 @@ def reapply_fflags(state, pot_dir=None, force=False):
         state["fflags_ts"] = now
         state["fflags_ok"] = bool(res.get("ok"))
         save_state(state)
-        log("fflags preset re-applied: %s (%s/%s dirs)" % (preset, res.get("count"), res.get("total")))
+        log("fflags preset re-applied: %s (%s/%s dirs, gbs=%s)" % (
+            preset, res.get("count"), res.get("total"),
+            [g.get("ok") for g in (res.get("gbs") or [])]))
     except Exception as e:
         log("fflags re-apply failed: %s" % e)
     return state

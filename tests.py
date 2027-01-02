@@ -2240,6 +2240,60 @@ def test_fflags_presets():
             res = ff.apply_preset("default")
             check(res["ok"] and not os.path.exists(ffile), "fresh install file removed on default")
             check(not os.path.exists(fcs), "empty ClientSettings folder removed on default")
+            # FramerateCap in GlobalBasicSettings_13.xml (fps and max presets)
+            gla = os.path.join(td, "GbsLocal")
+            gdir = os.path.join(gla, "Roblox")
+            gcs = os.path.join(gdir, "Versions", "version-g", "ClientSettings")
+            os.makedirs(gdir)
+            os.makedirs(gcs)
+            with open(os.path.join(gdir, "Versions", "version-g", "RobloxPlayerBeta.exe"), "wb") as f:
+                f.write(b"MZ")
+            gbs = os.path.join(gdir, "GlobalBasicSettings_13.xml")
+            gbs_xml = ('<roblox version="4">\r\n\t<Item class="UserGameSettings">\r\n\t\t<Properties>\r\n'
+                       '\t\t\t<int name="FramerateCap">240</int>\r\n\t\t\t<bool name="Fullscreen">false</bool>\r\n'
+                       '\t\t</Properties>\r\n\t</Item>\r\n</roblox>\r\n').encode("utf-8")
+            with open(gbs, "wb") as f:
+                f.write(gbs_xml)
+            os.environ["LOCALAPPDATA"] = gla
+            os.environ["ProgramFiles"] = os.path.join(td, "GbsPF")
+            os.environ["ProgramFiles(x86)"] = os.path.join(td, "GbsPF86")
+            gbak = gbs + ".crack-orig"
+            res = ff.apply_preset("fps")
+            check(res["ok"] and res["count"] == 1, "fps with gbs: " + str(res)[:200])
+            check(ff.gbs_read_cap(gbs) == 9999, "fps sets FramerateCap 9999")
+            check(os.path.isfile(gbak), "gbs backup created")
+            raw = open(gbs, "rb").read()
+            check(raw == gbs_xml.replace(b">240<", b">9999<"), "gbs xml updated in place and rest kept")
+            res = ff.apply_preset("default")
+            check(res["ok"] and ff.gbs_read_cap(gbs) == 240 and not os.path.isfile(gbak), "default restores FramerateCap 240")
+            res = ff.apply_preset("max")
+            check(res["ok"] and ff.gbs_read_cap(gbs) == 9999, "max sets FramerateCap 9999")
+            data = json.load(open(os.path.join(gcs, "ClientAppSettings.json"), encoding="utf-8"))
+            check(data["DFIntTextureQualityOverride"] == 0 and data["DFIntCSGLevelOfDetailSwitchingDistance"] == 0
+                  and data["DFIntCSGLevelOfDetailSwitchingDistanceL34"] == 0 and data["FIntFRMMaxGrassDistance"] == 0
+                  and data["FIntFRMMinGrassDistance"] == 0 and data["FIntDebugForceMSAASamples"] == 1
+                  and data["FFlagDebugGraphicsPreferD3D11"] is True and data["DFFlagDisableDPIScale"] is True,
+                  "max aggressive low values: " + str(data)[:300])
+            with open(gbs, "rb") as f:
+                reset = f.read().replace(b">9999<", b">240<")
+            with open(gbs, "wb") as f:
+                f.write(reset)
+            check(ff.gbs_needs_apply("max") is True and ff.gbs_needs_apply("low") is False, "gbs reset detected")
+            res = ff.apply_preset("max")
+            check(ff.gbs_read_cap(gbs) == 9999, "re-apply puts 9999 back")
+            res = ff.apply_preset("low")
+            check(res["ok"] and ff.gbs_read_cap(gbs) == 240 and not os.path.isfile(gbak), "switching to low restores FramerateCap")
+            check(json.load(open(os.path.join(gcs, "ClientAppSettings.json"), encoding="utf-8"))["_CrackPreset"] == "low",
+                  "low applied after gbs restore")
+            with open(gbs, "rb") as f:
+                no_cap = f.read().replace(b'<int name="FramerateCap">240</int>', b"")
+            with open(gbs, "wb") as f:
+                f.write(no_cap)
+            res = ff.apply_preset("fps")
+            check(res["ok"] and ff.gbs_read_cap(gbs) is None, "missing FramerateCap does not break the preset")
+            os.environ["LOCALAPPDATA"] = la
+            os.environ["ProgramFiles"] = pf
+            os.environ["ProgramFiles(x86)"] = pf86
             # no roblox folders at all
             os.environ["LOCALAPPDATA"] = os.path.join(td, "Empty")
             os.environ["ProgramFiles"] = os.path.join(td, "EmptyPF")
@@ -2247,6 +2301,46 @@ def test_fflags_presets():
             res = ff.apply_preset("fps")
             check(not res["ok"] and res["total"] == 0 and "no Roblox install" in res.get("error", ""), "no install message")
         finally:
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
+def test_reapply_fflags_gbs():
+    import fflags_presets as ff
+    with tempfile.TemporaryDirectory(prefix="pot_test_reapply_") as td:
+        la = os.path.join(td, "Local")
+        gdir = os.path.join(la, "Roblox")
+        gcs = os.path.join(gdir, "Versions", "version-r", "ClientSettings")
+        os.makedirs(gdir)
+        os.makedirs(gcs)
+        gbs = os.path.join(gdir, "GlobalBasicSettings_13.xml")
+        with open(gbs, "w", encoding="utf-8", newline="") as f:
+            f.write('<roblox><Item class="UserGameSettings"><Properties><int name="FramerateCap">240</int></Properties></Item></roblox>')
+        state_path = os.path.join(td, "fflags_state.json")
+        saved_env = {k: os.environ.get(k) for k in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "POTASSIUM_FFLAGS_STATE")}
+        saved = (ap.LOG, ap.STATE)
+        try:
+            os.environ["LOCALAPPDATA"] = la
+            os.environ["ProgramFiles"] = os.path.join(td, "PF")
+            os.environ["ProgramFiles(x86)"] = os.path.join(td, "PF86")
+            os.environ["POTASSIUM_FFLAGS_STATE"] = state_path
+            ap.LOG = os.path.join(td, "autopatch.log")
+            ap.STATE = os.path.join(td, "state.json")
+            ff.save_state("max", state_file=state_path)
+            state = ap.reapply_fflags({}, force=True)
+            check(ff.gbs_read_cap(gbs) == 9999 and state.get("fflags_ok") is True, "reapply_fflags applies gbs cap")
+            with open(gbs, "rb") as f:
+                raw = f.read().replace(b">9999<", b">240<")
+            with open(gbs, "wb") as f:
+                f.write(raw)
+            state["fflags_check"] = 0
+            state = ap.reapply_fflags(state)
+            check(ff.gbs_read_cap(gbs) == 9999, "reapply_fflags fixes a reset FramerateCap")
+        finally:
+            ap.LOG, ap.STATE = saved
             for k, v in saved_env.items():
                 if v is None:
                     os.environ.pop(k, None)
@@ -2281,6 +2375,7 @@ TESTS = [
     ("pause_autorepair", test_pause_autorepair),
     ("panel_v024", test_panel_v024),
     ("fflags_presets", test_fflags_presets),
+    ("reapply_fflags_gbs", test_reapply_fflags_gbs),
 ]
 
 

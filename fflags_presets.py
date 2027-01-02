@@ -6,6 +6,10 @@ Bloxstrap, Froststrap, Voidstrap, Hydroxide and any other bootstrapper that
 has Versions\\version-*\\ClientSettings) and writes ClientAppSettings.json
 there.
 
+The fps and max presets also set FramerateCap to 9999 in
+GlobalBasicSettings_13.xml (the real FPS unlock above 240), with the same
+backup and restore rules.
+
 Rules:
   * also finds fresh installs: a version folder with RobloxPlayerBeta.exe or
     Madium.version counts even when ClientSettings does not exist yet;
@@ -18,6 +22,7 @@ Rules:
 """
 import json
 import os
+import re
 import shutil
 import time
 
@@ -31,12 +36,12 @@ PRESET_LABELS = {
     "default": "Restore",
 }
 PRESET_HINTS = {
-    "fps": "FPS cap flags (Roblox may ignore them; the real cap is in Roblox Settings).",
+    "fps": "Unlocks the FPS cap: FramerateCap 9999 in GlobalBasicSettings_13.xml plus FPS flags.",
     "ping": "Network flags (Roblox may ignore them; they never break the game).",
-    "low": "Low graphics: LOD, grass, textures and MSAA.",
+    "low": "Low graphics: texture 0, LOD 0, no grass, 1x MSAA, D3D11, no DPI scale.",
     "d3d11": "Use the DirectX 11 renderer.",
-    "max": "Max FPS + low ping + low graphics + D3D11.",
-    "default": "Restore the original ClientAppSettings.json.",
+    "max": "Max FPS (FramerateCap 9999) + low ping + low graphics + D3D11.",
+    "default": "Restore the original ClientAppSettings.json and FramerateCap.",
 }
 
 _FPS = {
@@ -59,15 +64,19 @@ _PING = {
 _LOW = {
     "DFIntDebugFRMQualityLevelOverride": 1,
     "DFFlagTextureQualityOverrideEnabled": True,
-    "DFIntTextureQualityOverride": 1,
-    "FIntDebugForceMSAASamples": 0,
-    "DFIntCSGLevelOfDetailSwitchingDistance": 50,
-    "DFIntCSGLevelOfDetailSwitchingDistanceL12": 50,
-    "DFIntCSGLevelOfDetailSwitchingDistanceL23": 50,
-    "DFIntCSGLevelOfDetailSwitchingDistanceL34": 50,
-    "FIntFRMMaxGrassDistance": 50,
-    "FIntFRMMinGrassDistance": 20,
+    "DFIntTextureQualityOverride": 0,
+    "FIntDebugForceMSAASamples": 1,
+    "DFIntCSGLevelOfDetailSwitchingDistance": 0,
+    "DFIntCSGLevelOfDetailSwitchingDistanceL12": 0,
+    "DFIntCSGLevelOfDetailSwitchingDistanceL23": 0,
+    "DFIntCSGLevelOfDetailSwitchingDistanceL34": 0,
+    "FIntFRMMaxGrassDistance": 0,
+    "FIntFRMMinGrassDistance": 0,
     "FFlagDebugSkyGray": True,
+    "FFlagDebugGraphicsPreferD3D11": True,
+    "FFlagDebugGraphicsPreferVulkan": False,
+    "FFlagDebugGraphicsPreferOpenGL": False,
+    "DFFlagDisableDPIScale": True,
 }
 _D3D11 = {
     "FFlagDebugGraphicsPreferD3D11": True,
@@ -84,6 +93,10 @@ BOOTSTRAPPERS = ("Roblox", "Fishstrap", "Bloxstrap", "Froststrap", "Voidstrap", 
 SETTINGS_NAME = "ClientAppSettings.json"
 BACKUP_SUFFIX = ".crack-orig"
 MARK_KEY = "_CrackPreset"
+GBS_NAME = "GlobalBasicSettings_13.xml"
+GBS_CAP = 9999
+CAP_PRESETS = ("fps", "max")
+_GBS_RE = re.compile(rb'(<int\s+name="FramerateCap"[^>]*>)\s*(-?\d+)\s*(</int>)')
 
 
 def _local_appdata():
@@ -174,6 +187,101 @@ def detect_dirs():
             if sub.lower().startswith("version-"):
                 add(os.path.join(vroot, sub, "ClientSettings"))
     return dirs
+
+
+def detect_gbs():
+    """Return every existing GlobalBasicSettings_13.xml (the FPS cap file)."""
+    la = _local_appdata()
+    cands = [os.path.join(la, "Roblox", GBS_NAME)]
+    for boot in BOOTSTRAPPERS:
+        cands.append(os.path.join(la, boot, GBS_NAME))
+    for pf in _program_dirs():
+        cands.append(os.path.join(pf, "Roblox", GBS_NAME))
+    out, seen = [], set()
+    for p in cands:
+        key = os.path.normcase(os.path.normpath(p))
+        if key not in seen and os.path.isfile(p):
+            seen.add(key)
+            out.append(os.path.normpath(p))
+    return out
+
+
+def gbs_read_cap(path):
+    try:
+        with open(path, "rb") as f:
+            m = _GBS_RE.search(f.read())
+        return int(m.group(2)) if m else None
+    except Exception:
+        return None
+
+
+def _gbs_write_cap(path, value):
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        return False, str(e)
+    m = _GBS_RE.search(data)
+    if not m:
+        return False, "FramerateCap not found"
+    if int(m.group(2)) == int(value):
+        return True, ""
+    new = data[:m.start(2)] + str(int(value)).encode() + data[m.end(2):]
+    tmp = path + ".new"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(new)
+        os.replace(tmp, path)
+        return True, ""
+    except OSError as e:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False, str(e)
+
+
+def _gbs_apply(preset):
+    results = []
+    for path in detect_gbs():
+        bak = path + BACKUP_SUFFIX
+        res = {"path": path, "ok": False}
+        try:
+            if preset in CAP_PRESETS:
+                if not os.path.isfile(bak):
+                    shutil.copyfile(path, bak)
+                ok, err = _gbs_write_cap(path, GBS_CAP)
+                res.update({"ok": ok, "cap": GBS_CAP})
+                if not ok:
+                    res["error"] = err
+            elif os.path.isfile(bak):
+                tmp = path + ".new"
+                shutil.copyfile(bak, tmp)
+                os.replace(tmp, path)
+                os.remove(bak)
+                res.update({"ok": True, "restored": True})
+            else:
+                res.update({"ok": True, "unchanged": True})
+        except OSError as e:
+            res["error"] = str(e)
+        results.append(res)
+    return results
+
+
+def gbs_status():
+    out = []
+    for path in detect_gbs():
+        out.append({"path": path, "cap": gbs_read_cap(path), "backup": os.path.isfile(path + BACKUP_SUFFIX)})
+    return out
+
+
+def gbs_needs_apply(preset):
+    if preset not in CAP_PRESETS:
+        return False
+    for path in detect_gbs():
+        if gbs_read_cap(path) != GBS_CAP:
+            return True
+    return False
 
 
 def default_state_path(config_dir=None):
@@ -297,8 +405,10 @@ def apply_preset(preset, config_dir=None, state_file=None, dirs=None):
     good = [r for r in results if r.get("ok")]
     bad = [r for r in results if not r.get("ok")]
     ok = bool(good) if targets else False
+    gbs = _gbs_apply(preset)
     if ok or not targets:
-        save_state(preset, state_file=state_file or default_state_path(config_dir), extra={"dirs": len(good)})
+        save_state(preset, state_file=state_file or default_state_path(config_dir),
+                   extra={"dirs": len(good), "gbs": len([g for g in gbs if g.get("ok")])})
     out = {
         "ok": ok,
         "preset": preset,
@@ -306,6 +416,7 @@ def apply_preset(preset, config_dir=None, state_file=None, dirs=None):
         "count": len(good),
         "total": len(targets),
         "dirs": results,
+        "gbs": gbs,
         "state_file": state_file or default_state_path(config_dir),
     }
     if not targets:
@@ -330,6 +441,7 @@ def status(config_dir=None, state_file=None):
         "hints": dict(PRESET_HINTS),
         "dirs": len(dirs),
         "paths": dirs,
+        "gbs": gbs_status(),
     }
 
 

@@ -2,7 +2,7 @@
 
 Local auth server for Potassium 2.7.x on Windows. No sign in, no VPN, no real account. Made by Ezur746.
 
-Current version: **0.2.6** (Crack presets in the panel: Full auto, Lite and Manual for `crack.auto_update` + `crack.auto_repair`; Roblox presets now work on fresh installs without a `ClientSettings` folder; the saved preset state follows the configured Config folder; auto-update restarts the panel and watcher when `fflags_presets.py` changes; kept from v0.2.5: Roblox presets in the Crack panel (Max FPS, Low ping, Low graphics, D3D11, All, Restore) for any Roblox install, faster auto-update (check every 25 s, retry 15 s, auto-restart of server, panel and watcher); kept from v0.2.4: same Crack panel as Madium, Update row, Changelog, Logs, Copy diagnostics, Pause 1 h, Restore original and the Update now flow; kept from v0.2.3: EC P-256 local CA, CA trusted in CurrentUser + LocalMachine Root, self-update hashes, auth safety guard).
+Current version: **0.2.7** (Max FPS and All presets now unlock the FPS cap: `FramerateCap` 9999 in `GlobalBasicSettings_13.xml` with backup and restore, and the watcher puts it back if Roblox resets it; Low graphics and All use the stronger allowlisted values: texture 0, LOD 0, grass 0, 1x MSAA, D3D11, no DPI scale; kept from v0.2.6: Crack presets (Full auto, Lite, Manual), Roblox presets on fresh installs, preset state follows the Config folder, auto-update restarts for `fflags_presets.py`; kept from v0.2.5: Roblox presets in the Crack panel (Max FPS, Low ping, Low graphics, D3D11, All, Restore) for any Roblox install, faster auto-update (check every 25 s, retry 15 s, auto-restart of server, panel and watcher); kept from v0.2.4: same Crack panel as Madium, Update row, Changelog, Logs, Copy diagnostics, Pause 1 h, Restore original and the Update now flow; kept from v0.2.3: EC P-256 local CA, CA trusted in CurrentUser + LocalMachine Root, self-update hashes, auth safety guard).
 
 Potassium is a Tauri app (`Potassium.exe`) plus an executor (`bin\Potassium.dll`). It logs in over HTTPS and then opens a TLS WebSocket to `auth-3430394859384.potassium.pro` to unlock scripts. This crack answers both on your own PC.
 
@@ -43,8 +43,8 @@ Roblox must never show the executor "Authentication Error" dialog and must never
 | `panel.js` | In-app **Crack** button and panel (same design as Madium: status rows with Auth and warning banner, Diagnose, Repair everything, Run agent now, Check for update, Changelog, Logs, Auto-update, Pause 1 h, Copy diagnostics, Auto-repair, Roblox presets, Crack presets, Restore original, Uninstall). |
 | `hashes.json` | Expected SHA-256 for the Potassium install files (with accepted/known hashes for the live 2.7.6 files) and the `/hashes` map for the local API. |
 | `version.json` | Update manifest template for GitHub releases. |
-| `notes_v0.2.6.md` | Release notes for the current version. `notes_v0.2.5.md`, `notes_v0.2.4.md` and `notes_v0.2.3.md` have the older notes. |
-| `fflags_presets.py` | Roblox Fast Flags presets: finds any Roblox install and writes `ClientAppSettings.json` safely (backup, merge, restore). Creates `ClientSettings` for fresh installs when the version folder has `RobloxPlayerBeta.exe` or `Madium.version`. |
+| `notes_v0.2.7.md` | Release notes for the current version. `notes_v0.2.6.md`, `notes_v0.2.5.md`, `notes_v0.2.4.md` and `notes_v0.2.3.md` have the older notes. |
+| `fflags_presets.py` | Roblox Fast Flags presets: finds any Roblox install and writes `ClientAppSettings.json` safely (backup, merge, restore). Creates `ClientSettings` for fresh installs when the version folder has `RobloxPlayerBeta.exe` or `Madium.version`. Max FPS and All also set `FramerateCap` 9999 in `GlobalBasicSettings_13.xml` (backup, restore). |
 | `certstore.py` | Silent CryptoAPI Root store helper: add/find/remove the CA in CurrentUser Root and LocalMachine Root (`--machine`). No window, no certutil. |
 | `installer/PotassiumSetup.py` | Installer and repair app: fake `user.bin`, single auth-host block, CA in CurrentUser Root and LocalMachine Root, hidden server, watcher, WebView2 CDP policy and panel bridge. GUI has Install and Repair buttons. `--repair`, `--silent`, `--test DIR` modes. |
 | `fix/Arreglar-Potassium.py` | Fallback one-click fix and diagnose. Never closes Potassium unless `--close`. Version guard keeps a newer crack. `--silent` and `--test DIR` modes. |
@@ -68,7 +68,8 @@ Runtime files (created on demand):
 - `%LOCALAPPDATA%\Potassium\Config\potassium-live-hashes.json` - cached live `/hashes` list (30 min throttle, 3 s timeout).
 - `%LOCALAPPDATA%\Potassium\Config\potassium-webview2-policy.json` - previous WebView2 policy value for restore.
 - `%LOCALAPPDATA%\Potassium\Config\potassium-panel.pid`, `potassium-panel.log`, `potassium-panel-token` - panel bridge pid, log and API token.
-- `%LOCALAPPDATA%\Potassium\Config\fflags_state.json` - saved Roblox preset (`preset`, `updated`, `dirs`).
+- `%LOCALAPPDATA%\Potassium\Config\fflags_state.json` - saved Roblox preset (`preset`, `updated`, `dirs`, `gbs`).
+- `%LOCALAPPDATA%\Roblox\GlobalBasicSettings_13.xml.crack-orig` - original global settings file kept while the Max FPS or All preset sets `FramerateCap` 9999.
 - `%LOCALAPPDATA%\Potassium\Config\potassium-authsrv.pid` - server PID and version.
 - `%LOCALAPPDATA%\Potassium\Config\potassium-authsrv.log` - launcher log.
 - `%APPDATA%\com.pot.potassium-tauri\user.bin` and `user.bin.bak` - fake local session (username `local`, 10-year JWT).
@@ -170,7 +171,7 @@ A small **Crack** button at the bottom right opens the panel (`Crack •` when a
 - **Hosts**: `on · 1 name to 127.0.0.1` or `off · block missing`.
 - **Certificate**: `trusted` or the detail with the hint `CA not trusted in LocalMachine Root (run Repair as admin)`.
 - **Auto-patch**: `running · checked 3s ago · v0.2.4` or `not running · last check 5m ago`.
-- **Update**: `ok · latest v0.2.6`, `v0.2.7 is out (you have v0.2.6)` or `failed: ...`.
+- **Update**: `ok · latest v0.2.7`, `v0.2.8 is out (you have v0.2.7)` or `failed: ...`.
 - **Agent**: status and summary from the agent report (`all good`, `fixed: ...`, `needs manual: ...`).
 - **Failed**: the last problem the agent could not fix, or `none`.
 - **Learned**: best fix per problem with its ok/total record.
@@ -217,9 +218,11 @@ How it works (`fflags_presets.py`):
 - A version folder that has `RobloxPlayerBeta.exe` or `Madium.version` counts even when `ClientSettings` does not exist yet; the folder is created on the first preset and removed again by **Restore** when it is empty.
 - In each `ClientSettings` folder it writes `ClientAppSettings.json`. Before the first write it copies the original to `ClientAppSettings.json.crack-orig`.
 - It merges: your own keys stay, the preset keys are added, and `_CrackPreset` records the active preset id.
-- Files are written atomically (tmp file + replace). Folders that cannot be written are skipped, not fatal.
-- **Restore** puts `ClientAppSettings.json.crack-orig` back and removes the backup. If there is no backup and the file only has our keys, it deletes the file.
-- The active preset is saved in `Config\fflags_state.json` (or the Config folder passed with `--config-dir`). The watcher re-applies it on start and when a new Roblox version folder appears.
+- **Max FPS** and **All** also set `FramerateCap` to `9999` in `GlobalBasicSettings_13.xml` (the real FPS unlock above 240). Before the first write it copies the file to `GlobalBasicSettings_13.xml.crack-orig`; only that one number changes, every other setting stays.
+- **Low graphics** and **All** use the strong allowlisted values: `DFIntTextureQualityOverride` 0, `DFIntDebugFRMQualityLevelOverride` 1, `DFIntCSGLevelOfDetailSwitchingDistance` (+L12/L23/L34) 0, `FIntFRMMaxGrassDistance` 0, `FIntFRMMinGrassDistance` 0, `FIntDebugForceMSAASamples` 1, `FFlagDebugSkyGray` true, `FFlagDebugGraphicsPreferD3D11` true and `DFFlagDisableDPIScale` true.
+- Files are written atomically (tmp file + replace). Folders that cannot be written are skipped, not fatal. If `GlobalBasicSettings_13.xml` cannot be written or has no `FramerateCap` line, the preset still applies the flags and never breaks.
+- **Restore** puts `ClientAppSettings.json.crack-orig` and `GlobalBasicSettings_13.xml.crack-orig` back and removes the backups. If there is no backup and the file only has our keys, it deletes the file. Switching to a preset that does not set the FPS cap (Low ping, Low graphics, D3D11) also puts the original `FramerateCap` back.
+- The active preset is saved in `Config\fflags_state.json` (or the Config folder passed with `--config-dir`). The watcher re-applies it on start, when a new Roblox version folder appears and when Roblox resets `FramerateCap`.
 
 ## Crack presets
 
@@ -233,7 +236,7 @@ The buttons, the checkboxes and `/status` read the same `crack.auto_update` and 
 
 Panel API: `GET /fflags` returns the state and the folder list; `POST /fflags/apply` with `{"preset": "fps"}` applies one preset. Both need the `X-Panel-Token` header like the other endpoints.
 
-Note: Roblox only honors the flags on its official allowlist (Sep 2025). The fps and ping presets write the classic flags anyway; Roblox ignores the ones outside the list and nothing breaks. The real frame cap is in Roblox Settings -> Maximum Frame Rate.
+Note: Roblox only honors the flags on its official allowlist (Sep 29, 2025; unchanged as of Jan 2026). All flags in the Low graphics and All presets are on that allowlist. `DFIntTaskSchedulerTargetFps` is not on the allowlist and is ignored, so the real FPS unlock is `FramerateCap` 9999 in `GlobalBasicSettings_13.xml`; Roblox staff said on Jan 2, 2026 that they do not ban for editing that file, but they may limit it later. The ping flags are classic flags; Roblox ignores the ones outside the list and nothing breaks.
 
 ## Restore original and Uninstall
 
