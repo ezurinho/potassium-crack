@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-CRACK_VERSION = "0.2.9"
+CRACK_VERSION = "0.2.10"
 REPO_URL = "https://github.com/ezurinho/potassium-crack"
 UPDATE_MANIFEST = os.environ.get("POTASSIUM_UPDATE_URL", REPO_URL + "/releases/latest/download/version.json")
 
@@ -1168,6 +1168,13 @@ def server_start(pot_dir=None, port=None, api_port=None, wss_port=None, pid_file
     script = script or SERVER_SCRIPT
     if not os.path.isfile(script):
         return {"ok": False, "started": False, "detail": "authsrv.py not found", "status": st}
+    for stale in ("direct_mode.flag", "direct_key.bin"):
+        try:
+            p = os.path.join(os.path.dirname(os.path.abspath(script)), stale)
+            if os.path.isfile(p):
+                os.remove(p)
+        except Exception:
+            pass
     py = pythonw_exe()
     pid_path = pid_file or PID_FILE
     cmd = [py, script,
@@ -1451,6 +1458,9 @@ AUTH_ERROR_TEXT = {
 }
 
 
+AUTH_VERIFIED_BY = ("live", "test", "installer")
+
+
 def auth_verified_path(cfg_dir=None):
     return os.path.join(cfg_dir or CONFIG_DIR, AUTH_VERIFIED_FILE)
 
@@ -1476,8 +1486,11 @@ def auth_verified_state(pot_dir=None, cfg_dir=None):
     saved = str(data.get("dll_sha") or "").strip().lower()
     if saved != dll_sha:
         return {"ok": False, "reason": "bin/Potassium.dll changed since auth was verified"}
-    return {"ok": True, "reason": "auth verified (%s)" % (data.get("by") or "unknown"),
-            "by": data.get("by"), "ts": data.get("ts"), "dll_sha": dll_sha}
+    by = str(data.get("by") or "").strip().lower()
+    if by not in AUTH_VERIFIED_BY:
+        return {"ok": False, "reason": "auth not verified yet (ignored %s marker)" % (by or "unknown")}
+    return {"ok": True, "reason": "auth verified (%s)" % by,
+            "by": by, "ts": data.get("ts"), "dll_sha": dll_sha}
 
 
 def set_auth_verified(pot_dir=None, cfg_dir=None, by="live", reason="wss handshake ok", dll_sha=None):

@@ -1420,6 +1420,11 @@ def test_auth_verified_core():
         with open(dll, "wb") as f:
             f.write(b"dll v1")
         check(core.auth_verified_state(pot, cfg)["ok"], "matching sha ok again")
+        with open(core.auth_verified_path(cfg), "w", encoding="utf-8") as f:
+            json.dump({"ok": True, "ts": 1, "dll_sha": sha1, "by": "direct-test", "reason": "unit"}, f)
+        st = core.auth_verified_state(pot, cfg)
+        check(not st["ok"] and "not verified" in st["reason"], "direct-test marker is not verified: " + str(st))
+        core.set_auth_verified(pot, cfg, by="test", reason="unit")
         core.clear_auth_verified(pot, cfg, reason="auth error code 1")
         st = core.auth_verified_state(pot, cfg)
         check(not st["ok"] and st["reason"] == "auth error code 1", "clear sets reason")
