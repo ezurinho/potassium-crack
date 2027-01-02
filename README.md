@@ -211,12 +211,12 @@ The Crack panel has a **Roblox presets** row with six buttons: **Max FPS**, **Lo
 
 How it works (`fflags_presets.py`):
 
-- It finds every Roblox install on the PC: `%LOCALAPPDATA%\Roblox`, `Fishstrap`, `Bloxstrap`, `Froststrap`, `Voidstrap`, `Hydroxide`, `C:\Program Files\Roblox` and any other folder with `Versionsersion-*\ClientSettings`. Nothing is hardcoded to one PC or one version.
+- It finds every Roblox install on the PC: `%LOCALAPPDATA%\Roblox`, `Fishstrap`, `Bloxstrap`, `Froststrap`, `Voidstrap`, `Hydroxide`, `C:\Program Files\Roblox` and any other folder with `Versions\version-*\ClientSettings`. Nothing is hardcoded to one PC or one version.
 - In each `ClientSettings` folder it writes `ClientAppSettings.json`. Before the first write it copies the original to `ClientAppSettings.json.crack-orig`.
 - It merges: your own keys stay, the preset keys are added, and `_CrackPreset` records the active preset id.
 - Files are written atomically (tmp file + replace). Folders that cannot be written are skipped, not fatal.
 - **Restore** puts `ClientAppSettings.json.crack-orig` back and removes the backup. If there is no backup and the file only has our keys, it deletes the file.
-- The active preset is saved in `Configflags_state.json`. The watcher re-applies it on start and when a new Roblox version folder appears.
+- The active preset is saved in `Config\fflags_state.json`. The watcher re-applies it on start and when a new Roblox version folder appears.
 
 Panel API: `GET /fflags` returns the state and the folder list; `POST /fflags/apply` with `{"preset": "fps"}` applies one preset. Both need the `X-Panel-Token` header like the other endpoints.
 
