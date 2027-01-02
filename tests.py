@@ -1719,51 +1719,73 @@ def test_auth_guard_panel():
     import panel_bridge as pb
     guard = pb.GUARD_JS
     for marker in ("__TAURI_INTERNALS__", "__TAURI__", "invoke", "__PC_AUTH_OK", "__PC_ATTACH_BLOCKED__",
-                   "Promise.reject", "isAttach", "attach", "auto_attach", "inject", "attach_pid"):
+                   "__PC_AUTO_BLOCKED__", "Promise.reject", "isAttach", "isAuto", "attach", "auto_attach",
+                   "inject", "attach_pid", "autoOff", "potassium.settings", "Auto attach"):
         check(marker in guard, "guard script marker: " + marker)
     check("repair_client" not in guard and "detach" not in guard, "guard must not block detach/repair_client")
     sync_js = pb.auth_sync_js(False)
     check("window.__PC_AUTH_OK=false" in sync_js and "__PC_ATTACH_BLOCKED__" in sync_js
-          and pb.PRESENCE_JS in sync_js, "auth sync script")
+          and "__PC_AUTO_BLOCKED__" in sync_js and pb.PRESENCE_JS in sync_js, "auth sync script")
     check("window.__PC_AUTH_OK=true" in pb.auth_sync_js(True), "auth sync true")
     node = shutil.which("node")
     if node:
         js = (
             "global.window = {};\n"
+            "var clicked = 0;\n"
+            "var fakeInput = { checked: true, click: function () { clicked += 1; this.checked = false; } };\n"
+            "var fakeLabel = { textContent: 'Auto attach Inject into new Roblox clients automatically.', style: {},"
+            " querySelector: function () { return fakeInput; } };\n"
+            "global.localStorage = { data: { 'potassium.settings': JSON.stringify({ theme: 'dark', autoAttach: true }) },"
+            " getItem: function (k) { return Object.prototype.hasOwnProperty.call(this.data, k) ? this.data[k] : null; },"
+            " setItem: function (k, v) { this.data[k] = String(v); } };\n"
+            "global.document = { querySelectorAll: function (sel) { return sel === 'label' ? [fakeLabel] : []; } };\n"
             "window.__TAURI_INTERNALS__ = { calls: [], invoke: function (cmd, args) { this.calls.push(cmd);"
             " return Promise.resolve('real:' + cmd); } };\n"
             "window.__TAURI__ = { invoke: function (cmd, args) { return window.__TAURI_INTERNALS__.invoke(cmd, args); } };\n"
             + guard + "\n"
             "(async function () {\n"
             "  var r = {};\n"
-            "  try { await window.__TAURI_INTERNALS__.invoke('attach', { auto: true }); r.attach = 'allowed'; }"
-            " catch (e) { r.attach = 'blocked'; }\n"
+            "  r.auto_removed = await window.__TAURI_INTERNALS__.invoke('attach', { auto: true });\n"
+            "  r.auto_removed2 = await window.__TAURI__.invoke('auto_attach', {});\n"
             "  try { await window.__TAURI__.invoke('attach_pid', { pid: 1 }); r.attach_pid = 'allowed'; }"
             " catch (e) { r.attach_pid = 'blocked'; }\n"
+            "  try { await window.__TAURI__.invoke('attach', { auto: false }); r.attach = 'allowed'; }"
+            " catch (e) { r.attach = 'blocked'; }\n"
             "  r.detach = await window.__TAURI_INTERNALS__.invoke('detach', {});\n"
             "  r.repair = await window.__TAURI_INTERNALS__.invoke('repair_client', {});\n"
             "  r.calls_before = window.__TAURI_INTERNALS__.calls.slice();\n"
             "  r.blocked_before = window.__PC_ATTACH_BLOCKED__;\n"
+            "  r.auto_before = window.__PC_AUTO_BLOCKED__;\n"
             "  window.__PC_AUTH_OK = true;\n"
+            "  r.auto_verified = await window.__TAURI_INTERNALS__.invoke('attach', { auto: true });\n"
             "  r.attach_ok = await window.__TAURI_INTERNALS__.invoke('attach', { auto: false });\n"
             "  r.calls_after = window.__TAURI_INTERNALS__.calls.slice();\n"
+            "  r.auto_after = window.__PC_AUTO_BLOCKED__;\n"
+            "  r.settings = JSON.parse(localStorage.getItem('potassium.settings'));\n"
+            "  r.label_hidden = fakeLabel.style.display;\n"
+            "  r.clicked = clicked;\n"
             "  console.log(JSON.stringify(r));\n"
+            "  process.exit(0);\n"
             "})();\n"
         )
         r = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=60, creationflags=core.NO_WINDOW)
         check(r.returncode == 0, "node guard test rc=%s %s" % (r.returncode, (r.stderr or "")[:300]))
         out = json.loads((r.stdout or "{}").strip().splitlines()[-1])
+        check(out["auto_removed"] is None and out["auto_removed2"] is None, "auto attach removed: " + str(out))
         check(out["attach"] == "blocked" and out["attach_pid"] == "blocked", "attach blocked when not verified: " + str(out))
-        check(out["calls_before"] == ["detach", "repair_client"], "detach/repair allowed, attach never invoked: " + str(out))
-        check(out["blocked_before"] == 2, "blocked counter")
+        check(out["calls_before"] == ["detach", "repair_client"], "detach/repair allowed, attach/auto never invoked: " + str(out))
+        check(out["blocked_before"] == 2 and out["auto_before"] == 2, "blocked counters: " + str(out))
+        check(out["auto_verified"] is None and out["auto_after"] == 3, "auto attach removed when verified: " + str(out))
         check(out["attach_ok"] == "real:attach" and out["calls_after"] == ["detach", "repair_client", "attach"],
-              "attach allowed when verified")
+              "manual attach allowed when verified")
+        check(out["settings"].get("autoAttach") is False and out["label_hidden"] == "none" and out["clicked"] >= 1,
+              "auto attach setting forced off and toggle hidden: " + str(out))
     with open(os.path.join(HERE, "panel.js"), encoding="utf-8") as f:
         pjs = f.read()
     for marker in ('data-pc="v-auth"', 'data-pc="auth-warn"', "Verified",
                    "Not verified \\u2014 attach blocked",
                    "Auth not verified: attach is blocked so Roblox never gets an Authentication Error. Run the hidden test first.",
-                   "auth_verified"):
+                   "auth_verified", 'data-pc="b-launch"', "Launch Roblox", "launchRoblox", "launch_roblox"):
         check(marker in pjs, "panel.js auth marker: " + marker)
     with tempfile.TemporaryDirectory(prefix="pot_test_guard_") as td:
         pot = os.path.join(td, "PotassiumDir")
@@ -1811,7 +1833,37 @@ def test_auth_guard_panel():
             check(st["auth_error"] and st["auth_error"]["code"] == 1 and st["auth_error"]["text"] == "Unauthorized",
                   "status auth_error dict: " + str(st["auth_error"]))
             bridge.attach_blocked = 3
-            check(bridge.build_status()["attach_blocked"] == 3, "status attach_blocked count")
+            bridge.auto_blocked = 2
+            st_ab = bridge.build_status()
+            check(st_ab["attach_blocked"] == 3 and st_ab["auto_blocked"] == 2, "status attach/auto blocked counts")
+            bridge.roblox_running = lambda: [4242]
+            res = bridge.do_action("launch_roblox")
+            check(res["ok"] and res["already"] and not res["started"], "launch_roblox already running: " + str(res))
+            bridge.roblox_running = lambda: []
+            bridge.find_roblox_exe = lambda: ""
+            res = bridge.do_action("launch_roblox")
+            check(res["ok"] is False and "not found" in res["error"], "launch_roblox missing: " + str(res))
+            fake_exe = os.path.join(td, "RobloxPlayerBeta.exe")
+            with open(fake_exe, "wb") as f:
+                f.write(b"MZ")
+            bridge.find_roblox_exe = lambda: fake_exe
+            seen = {}
+            class FakeProc:
+                pid = 777
+            real_popen = pb.subprocess.Popen
+            def fake_popen(cmd, **kw):
+                seen["cmd"] = cmd
+                seen["kw"] = kw
+                return FakeProc()
+            pb.subprocess.Popen = fake_popen
+            try:
+                res = bridge.do_action("launch_roblox")
+            finally:
+                pb.subprocess.Popen = real_popen
+            check(res["ok"] and res["started"] and res["pid"] == 777 and res["exe"] == fake_exe,
+                  "launch_roblox started: " + str(res))
+            check(seen.get("cmd") == [fake_exe] and seen.get("kw", {}).get("cwd") == td,
+                  "launch_roblox command: " + str(seen))
             with open(core.rel_path(pot, "bin/Potassium.dll"), "wb") as f:
                 f.write(b"changed dll")
             st = bridge.build_status()

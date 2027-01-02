@@ -2,7 +2,7 @@
 
 Local auth server for Potassium 2.7.x on Windows. No sign in, no VPN, no real account. Made by Ezur746.
 
-Current version: **0.2.7** (Max FPS and All presets now unlock the FPS cap: `FramerateCap` 9999 in `GlobalBasicSettings_13.xml` with backup and restore, and the watcher puts it back if Roblox resets it; Low graphics and All use the stronger allowlisted values: texture 0, LOD 0, grass 0, 1x MSAA, D3D11, no DPI scale; kept from v0.2.6: Crack presets (Full auto, Lite, Manual), Roblox presets on fresh installs, preset state follows the Config folder, auto-update restarts for `fflags_presets.py`; kept from v0.2.5: Roblox presets in the Crack panel (Max FPS, Low ping, Low graphics, D3D11, All, Restore) for any Roblox install, faster auto-update (check every 25 s, retry 15 s, auto-restart of server, panel and watcher); kept from v0.2.4: same Crack panel as Madium, Update row, Changelog, Logs, Copy diagnostics, Pause 1 h, Restore original and the Update now flow; kept from v0.2.3: EC P-256 local CA, CA trusted in CurrentUser + LocalMachine Root, self-update hashes, auth safety guard).
+Current version: **0.2.8** (auto attach removed: the crack turns the app's Auto attach setting off, hides its toggle and drops auto attach calls; new Launch Roblox button in the Crack panel; Fishstrap cookie id fix so Roblox no longer closes in half a second at launch; kept from v0.2.7: Max FPS and All presets unlock the FPS cap (`FramerateCap` 9999 in `GlobalBasicSettings_13.xml` with backup, restore and watcher re-apply) and the stronger allowlisted Low graphics and All values; kept from v0.2.6: Crack presets (Full auto, Lite, Manual), Roblox presets on fresh installs, preset state follows the Config folder, auto-update restarts for `fflags_presets.py`; kept from v0.2.5: Roblox presets in the Crack panel (Max FPS, Low ping, Low graphics, D3D11, All, Restore) for any Roblox install, faster auto-update (check every 25 s, retry 15 s, auto-restart of server, panel and watcher); kept from v0.2.4: same Crack panel as Madium, Update row, Changelog, Logs, Copy diagnostics, Pause 1 h, Restore original and the Update now flow; kept from v0.2.3: EC P-256 local CA, CA trusted in CurrentUser + LocalMachine Root, self-update hashes, auth safety guard).
 
 Potassium is a Tauri app (`Potassium.exe`) plus an executor (`bin\Potassium.dll`). It logs in over HTTPS and then opens a TLS WebSocket to `auth-3430394859384.potassium.pro` to unlock scripts. This crack answers both on your own PC.
 
@@ -17,6 +17,21 @@ Potassium is a Tauri app (`Potassium.exe`) plus an executor (`bin\Potassium.dll`
 
 What this crack does **not** do: it does not patch Potassium binaries, does not add Defender exclusions, does not change the driver blocklist and does not write into other processes. Your Potassium files are only read, backed up to `Backups\`, and put back if they go missing.
 
+## Auto attach removed
+
+Potassium 2.7.x has an **Auto attach** setting: it calls `attach` with `{auto: true}` right away and every 3 seconds, and shows an inject error dialog when Roblox is closed. The crack removes that feature:
+
+- the guard forces `autoAttach` to `false` in the app settings (`localStorage` key `potassium.settings`) on every page load;
+- the **Auto attach** row in Settings -> Client is hidden and its switch is turned off;
+- any `attach` call with `auto: true` (or `auto_attach` / `attach_all`) is answered with `null` before it reaches Potassium, so nothing is injected and no dialog appears. The count is in `/status` as `auto_blocked`.
+
+Attach by hand with the **Attach** button in Potassium once Roblox is open.
+
+## Launch Roblox and the Fishstrap fix
+
+- The Crack panel has a **Launch Roblox** button. It starts `RobloxPlayerBeta.exe` directly (no URL, no Fishstrap), so Roblox opens on the home screen with your saved account. If Roblox is already open the panel just says so.
+- Fishstrap 3.3.1 has a bug: `CookiesManager.GetAuthenticated` reads the Roblox user id as a 32-bit number, so accounts with a user id bigger than 2,147,483,647 fail with `The JSON value could not be converted to System.Int32. Path: $.id`. Fishstrap then launches Roblox without login data, Roblox gets `403 Forbidden` from `auth.roblox.com/v1/authentication-ticket/redeem` and closes in about half a second. The crack ships the small patcher source in `fishstrap_patch/` (a Mono.Cecil console tool) and on this PC `Fishstrap.exe` was patched to read the id as a 64-bit number (original saved to `Backups\Fishstrap.exe.orig`). With the fix Fishstrap loads the cookie and launches Roblox normally.
+
 ## Auth safety guard
 
 Roblox must never show the executor "Authentication Error" dialog and must never crash from a failed auth. The crack only lets the app attach/inject when the WSS handshake is verified, and the verification is tied to the current `bin\Potassium.dll`.
@@ -26,7 +41,7 @@ Roblox must never show the executor "Authentication Error" dialog and must never
 - **WSS error path**: every handshake error sends the encrypted error envelope `{"type":"7dfa34b818e3bda7","data":{"0":code}}` when a session key exists (plaintext fallback only for step 1/2) and closes with code 1000. A successful handshake logs `auth ok step=unlock conn=<id>`; errors keep `error_code=<code>`.
 - **Watcher**: `potassium_autopatch.py` reads new `wss.log` lines. `auth ok` -> `set_auth_verified(ok=True, by="live", dll_sha=current)` and removes the error file. An error line with `error_code=` -> writes `Config\potassium-auth-error.json`, clears the verified state (`ok=false`, reason `auth error code N`) and logs `AUTH ERROR code=N: attach disabled`. The heartbeat includes `auth_verified`.
 - **Agent case `auth_error`**: fix `disable_attach` makes sure `auth_verified` stays `ok=false`. It never loops and never re-enables attach.
-- **In-app guard**: `panel_bridge.py` injects a document-start guard with `Page.addScriptToEvaluateOnNewDocument` + `Runtime.evaluate`. It wraps `window.__TAURI_INTERNALS__.invoke` (and `window.__TAURI__.invoke` when present) and blocks attach-like calls (`attach`, `attach_*`, `auto_attach`, `inject`, `inject_dll`) while `window.__PC_AUTH_OK` is false, returning a rejected promise without calling the real invoke. `detach` and `repair_client` are not blocked. The bridge re-evaluates the verified state and pushes `window.__PC_AUTH_OK` every poll; blocked calls are logged and counted in `/status` as `attach_blocked`.
+- **In-app guard**: `panel_bridge.py` injects a document-start guard with `Page.addScriptToEvaluateOnNewDocument` + `Runtime.evaluate`. It wraps `window.__TAURI_INTERNALS__.invoke` (and `window.__TAURI__.invoke` when present). Auto attach calls (`auto_attach`, `attach_all`, or `attach` with `auto: true`) are always answered with `null` and counted as `auto_blocked` (the feature is removed). Other attach-like calls (`attach`, `attach_*`, `inject`, `inject_dll`) are blocked while `window.__PC_AUTH_OK` is false, returning a rejected promise without calling the real invoke. `detach` and `repair_client` are not blocked. The bridge re-evaluates the verified state and pushes `window.__PC_AUTH_OK` every poll; blocked calls are logged and counted in `/status` as `attach_blocked`.
 - **Panel**: the status grid has an **Auth** row (`Verified` or `Not verified — attach blocked`) and shows this warning when not verified: "Auth not verified: attach is blocked so Roblox never gets an Authentication Error. Run the hidden test first."
 - **Installer**: a fresh install leaves `potassium-auth-verified.json` missing/false (it never auto-verifies). Repair keeps an existing verified file only while `bin\Potassium.dll` still matches; if the dll changed it clears it.
 - **Restore original / Uninstall**: clears the verified state (attach stays blocked) and removes the auth state files.
@@ -40,10 +55,10 @@ Roblox must never show the executor "Authentication Error" dialog and must never
 | `authsrv.py` | Local auth server launcher. Imports `..\https\api_server.py` and `..\wss\wss_auth.py` and puts one TLS listener on port 443. |
 | `crack_ui.js` | Crack panel source (plain JS, `data-mc` attributes, no framework). |
 | `panel_bridge.py` | Hidden in-app panel helper: injects the attach guard and `panel.js` into the Potassium window through WebView2 CDP, pushes the auth flag every poll and serves the local control API on `127.0.0.1:18445` with a random token. |
-| `panel.js` | In-app **Crack** button and panel (same design as Madium: status rows with Auth and warning banner, Diagnose, Repair everything, Run agent now, Check for update, Changelog, Logs, Auto-update, Pause 1 h, Copy diagnostics, Auto-repair, Roblox presets, Crack presets, Restore original, Uninstall). |
+| `panel.js` | In-app **Crack** button and panel (same design as Madium: status rows with Auth and warning banner, Diagnose, Repair everything, Run agent now, Check for update, Changelog, Logs, Auto-update, Pause 1 h, Copy diagnostics, Auto-repair, Launch Roblox, Roblox presets, Crack presets, Restore original, Uninstall). |
 | `hashes.json` | Expected SHA-256 for the Potassium install files (with accepted/known hashes for the live 2.7.6 files) and the `/hashes` map for the local API. |
 | `version.json` | Update manifest template for GitHub releases. |
-| `notes_v0.2.7.md` | Release notes for the current version. `notes_v0.2.6.md`, `notes_v0.2.5.md`, `notes_v0.2.4.md` and `notes_v0.2.3.md` have the older notes. |
+| `notes_v0.2.8.md` | Release notes for the current version. `notes_v0.2.7.md`, `notes_v0.2.6.md`, `notes_v0.2.5.md`, `notes_v0.2.4.md` and `notes_v0.2.3.md` have the older notes. |
 | `fflags_presets.py` | Roblox Fast Flags presets: finds any Roblox install and writes `ClientAppSettings.json` safely (backup, merge, restore). Creates `ClientSettings` for fresh installs when the version folder has `RobloxPlayerBeta.exe` or `Madium.version`. Max FPS and All also set `FramerateCap` 9999 in `GlobalBasicSettings_13.xml` (backup, restore). |
 | `certstore.py` | Silent CryptoAPI Root store helper: add/find/remove the CA in CurrentUser Root and LocalMachine Root (`--machine`). No window, no certutil. |
 | `installer/PotassiumSetup.py` | Installer and repair app: fake `user.bin`, single auth-host block, CA in CurrentUser Root and LocalMachine Root, hidden server, watcher, WebView2 CDP policy and panel bridge. GUI has Install and Repair buttons. `--repair`, `--silent`, `--test DIR` modes. |
@@ -171,7 +186,7 @@ A small **Crack** button at the bottom right opens the panel (`Crack •` when a
 - **Hosts**: `on · 1 name to 127.0.0.1` or `off · block missing`.
 - **Certificate**: `trusted` or the detail with the hint `CA not trusted in LocalMachine Root (run Repair as admin)`.
 - **Auto-patch**: `running · checked 3s ago · v0.2.4` or `not running · last check 5m ago`.
-- **Update**: `ok · latest v0.2.7`, `v0.2.8 is out (you have v0.2.7)` or `failed: ...`.
+- **Update**: `ok · latest v0.2.8`, `v0.2.9 is out (you have v0.2.8)` or `failed: ...`.
 - **Agent**: status and summary from the agent report (`all good`, `fixed: ...`, `needs manual: ...`).
 - **Failed**: the last problem the agent could not fix, or `none`.
 - **Learned**: best fix per problem with its ok/total record.

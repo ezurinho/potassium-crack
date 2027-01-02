@@ -18,6 +18,7 @@ policy (AdditionalBrowserArguments) is set. See INTEGRATION.md.
 import argparse
 import atexit
 import base64
+import glob
 import hashlib
 import hmac
 import json
@@ -25,6 +26,7 @@ import os
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -33,7 +35,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.2.7"
+VERSION = "0.2.8"
 DEFAULT_CDP_PORT = 9333
 DEFAULT_API_PORT = 18445
 DEFAULT_API_HOST = "127.0.0.1"
@@ -68,10 +70,12 @@ PRESENCE_JS = (
 )
 
 GUARD_JS = r"""(function () {
-  if (window.__PC_GUARD_INSTALLED__ && window.__PC_GUARD_READY__) return;
+  if (window.__PC_GUARD_INSTALLED__ && window.__PC_GUARD_READY__ && window.__PC_GUARD_V2__) return;
   window.__PC_GUARD_INSTALLED__ = true;
+  window.__PC_GUARD_V2__ = true;
   if (typeof window.__PC_AUTH_OK === "undefined") window.__PC_AUTH_OK = false;
   if (typeof window.__PC_ATTACH_BLOCKED__ !== "number") window.__PC_ATTACH_BLOCKED__ = 0;
+  if (typeof window.__PC_AUTO_BLOCKED__ !== "number") window.__PC_AUTO_BLOCKED__ = 0;
   var BLOCK = { attach: 1, attach_pid: 1, attach_process: 1, attach_client: 1, attach_roblox: 1,
     attach_all: 1, auto_attach: 1, inject: 1, inject_dll: 1 };
   function isAttach(cmd) {
@@ -81,6 +85,14 @@ GUARD_JS = r"""(function () {
     return c.indexOf("attach_") === 0 || c.indexOf("attach-") === 0
       || c.indexOf("attach.") === 0 || c.indexOf("attach:") === 0;
   }
+  function isAuto(cmd, args) {
+    if (typeof cmd === "string") {
+      var c = cmd.toLowerCase();
+      if (c === "auto_attach" || c === "attach_all" || c === "auto_attach_all") return true;
+    }
+    if (!args || typeof args !== "object") return false;
+    return args.auto === true || args.auto === 1 || args.autoAttach === true || args.auto_attach === true;
+  }
   function wrap(obj, key) {
     if (!obj) return false;
     var orig;
@@ -88,7 +100,12 @@ GUARD_JS = r"""(function () {
     if (typeof orig !== "function") return false;
     if (orig.__pcGuard) return true;
     function guarded() {
-      var cmd = arguments[0];
+      var cmd = arguments[0], args = arguments[1];
+      if (isAuto(cmd, args)) {
+        window.__PC_AUTO_BLOCKED__ = (window.__PC_AUTO_BLOCKED__ || 0) + 1;
+        try { console.warn("[Potassium Crack] auto attach is removed"); } catch (e) {}
+        return Promise.resolve(null);
+      }
       if (isAttach(cmd) && window.__PC_AUTH_OK !== true) {
         window.__PC_ATTACH_BLOCKED__ = (window.__PC_ATTACH_BLOCKED__ || 0) + 1;
         try { console.warn("[Potassium Crack] blocked attach: auth not verified"); } catch (e) {}
@@ -113,6 +130,30 @@ GUARD_JS = r"""(function () {
     if (ok) window.__PC_GUARD_READY__ = true;
     return ok;
   }
+  function autoOff() {
+    try {
+      var raw = localStorage.getItem("potassium.settings");
+      if (raw) {
+        var j = JSON.parse(raw);
+        if (j && j.autoAttach) {
+          j.autoAttach = false;
+          localStorage.setItem("potassium.settings", JSON.stringify(j));
+        }
+      }
+    } catch (e) {}
+    try {
+      var labels = document.querySelectorAll("label");
+      for (var i = 0; i < labels.length; i++) {
+        var l = labels[i];
+        var t = String(l.textContent || "").replace(/\s+/g, " ").trim();
+        if (t.indexOf("Auto attach") === 0 || t.indexOf("Auto-attach") === 0) {
+          var inp = l.querySelector("input");
+          if (inp && inp.checked) { try { inp.click(); } catch (e) {} }
+          if (l.style.display !== "none") l.style.display = "none";
+        }
+      }
+    } catch (e) {}
+  }
   if (install()) window.__PC_GUARD_READY__ = true;
   if (!window.__PC_GUARD_READY__ && !window.__PC_GUARD_TIMER__) {
     var tries = 0;
@@ -125,6 +166,10 @@ GUARD_JS = r"""(function () {
       }
     }, 25);
   }
+  autoOff();
+  if (!window.__PC_AUTO_TIMER__) {
+    window.__PC_AUTO_TIMER__ = setInterval(autoOff, 1500);
+  }
 })();"""
 
 
@@ -133,7 +178,8 @@ def auth_sync_js(ok):
     return (
         "(function(){window.__PC_AUTH_OK=%s;"
         "var n=Number(window.__PC_ATTACH_BLOCKED__)||0;window.__PC_ATTACH_BLOCKED__=0;"
-        "return {present:%s,guard:!!window.__PC_GUARD_READY__,blocked:n};})()"
+        "var a=Number(window.__PC_AUTO_BLOCKED__)||0;window.__PC_AUTO_BLOCKED__=0;"
+        "return {present:%s,guard:!!window.__PC_GUARD_READY__,blocked:n,auto:a};})()"
     ) % (flag, PRESENCE_JS)
 
 
@@ -657,6 +703,7 @@ class Bridge:
         self.auth_state = {"ok": False, "reason": "auth not checked"}
         self._auth_logged = None
         self.attach_blocked = 0
+        self.auto_blocked = 0
         self._already_running = False
         self.stop_event = threading.Event()
         self.started = time.time()
@@ -1006,6 +1053,7 @@ class Bridge:
             "auth_verified": {"ok": bool(auth.get("ok")), "reason": auth.get("reason") or ""},
             "auth_error": auth_err,
             "attach_blocked": int(self.attach_blocked),
+            "auto_blocked": int(self.auto_blocked),
             "pause_until": pause_until,
             "update": upd,
             "fflags": ff_info,
@@ -1058,7 +1106,75 @@ class Bridge:
 
     # ---- actions
 
+    def roblox_running(self):
+        if self.core is not None:
+            try:
+                pids = self.core.find_process_pids("RobloxPlayerBeta.exe")
+                if pids:
+                    return list(pids)
+            except Exception:
+                pass
+        try:
+            r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq RobloxPlayerBeta.exe", "/FO", "CSV", "/NH"],
+                               capture_output=True, text=True, timeout=10,
+                               creationflags=getattr(self.core, "NO_WINDOW", 0x08000000) if self.core is not None else 0x08000000)
+            out = []
+            for line in (r.stdout or "").splitlines():
+                parts = [x.strip('"') for x in line.split('","')]
+                if len(parts) > 1 and parts[0].lower() == "robloxplayerbeta.exe":
+                    try:
+                        out.append(int(parts[1]))
+                    except ValueError:
+                        pass
+            return out
+        except Exception:
+            return []
+
+    def find_roblox_exe(self):
+        la = os.environ.get("LOCALAPPDATA") or ""
+        roots = []
+        if la:
+            for strap in ("Fishstrap", "Bloxstrap", "Froststrap", "Voidstrap", "Hydroxide", "Roblox"):
+                roots.append(os.path.join(la, strap, "Versions"))
+        cands = []
+        for root in roots:
+            try:
+                for path in glob.glob(os.path.join(root, "version-*", "RobloxPlayerBeta.exe")):
+                    try:
+                        cands.append((os.path.getmtime(path), path))
+                    except OSError:
+                        pass
+            except Exception:
+                pass
+        if not cands:
+            return ""
+        cands.sort(reverse=True)
+        return cands[0][1]
+
+    def launch_roblox(self):
+        pids = self.roblox_running()
+        if pids:
+            return {"ok": True, "action": "launch_roblox", "started": False, "already": True,
+                    "pids": pids, "detail": "Roblox is already running"}
+        exe = self.find_roblox_exe()
+        if not exe or not os.path.isfile(exe):
+            return {"ok": False, "action": "launch_roblox", "started": False,
+                    "error": "RobloxPlayerBeta.exe not found"}
+        try:
+            proc = subprocess.Popen(
+                [exe], cwd=os.path.dirname(exe),
+                creationflags=0x00000008 | 0x00000200,
+                close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except Exception as e:
+            self.log("launch_roblox failed: %s" % short_err(e))
+            return {"ok": False, "action": "launch_roblox", "started": False, "error": short_err(e)}
+        self.log("launch_roblox: started %s pid=%s" % (exe, proc.pid))
+        return {"ok": True, "action": "launch_roblox", "started": True, "pid": proc.pid, "exe": exe}
+
     def do_action(self, name):
+        if name == "launch_roblox":
+            return self.launch_roblox()
         key = ACTIONS.get(name)
         if not key:
             return None
@@ -1309,6 +1425,11 @@ class Bridge:
             with self._lock:
                 self.attach_blocked += blocked
             self.log("blocked attach call x%d (auth not verified)" % blocked)
+        auto = int(val.get("auto") or 0)
+        if auto > 0:
+            with self._lock:
+                self.auto_blocked += auto
+            self.log("blocked auto attach call x%d (auto attach removed)" % auto)
         if inject_missing:
             if val.get("present") is False and self.presence_every > 0 and self._ticks % self.presence_every == 0:
                 self.cdp_inject(cdp, "panel missing")

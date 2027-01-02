@@ -1,29 +1,29 @@
 {
-  "version": "0.2.7",
-  "notes": "notes_v0.2.7.md",
+  "version": "0.2.8",
+  "notes": "notes_v0.2.8.md",
   "files": {
     "PotassiumAutoPatch.exe": {
-      "sha256": "060adff4cf068fbc54b5a508ab081a023cc089721e1c8042d88e58ca6501763d",
-      "size": 10386646,
+      "sha256": "7e6939e2d59f6f89f0ab9dc5496fac68d7fdcb8a24632d29ed07d0946f28f5bf",
+      "size": 10390157,
       "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/PotassiumAutoPatch.exe"
     },
     "Installer-Potassium.exe": {
-      "sha256": "a2cb0fce2321003598032fb77d0b9a943eff2bed5e02d13f9b25b4f94858f2ca",
-      "size": 33806116,
+      "sha256": "e4d6a8cb6e621cc636316a4cf567cf311a8e96fa99cf4738d7f2ee88399d2181",
+      "size": 33814003,
       "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/Installer-Potassium.exe"
     },
     "Arreglar-Potassium.exe": {
-      "sha256": "bf2f52041941cfb1b64856295839169b2e542c0380b6ba99c46488c523fc7319",
-      "size": 33829623,
+      "sha256": "51e8694daf843a18d263170560e5e660cc7dd8bfb0649e4008ac9ede7ad43dd0",
+      "size": 33840474,
       "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/Arreglar-Potassium.exe"
     },
     "PotassiumPatcherCLI.exe": {
-      "sha256": "db89d5bc4bee882c035e88d50f2dca60e94d84b0a3fa596f1bd01685779c760e",
-      "size": 30713466,
+      "sha256": "a5278ed5b720c59e564e1effab67572662e274b5878834468ca9d08019dbf0b7",
+      "size": 30722851,
       "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/PotassiumPatcherCLI.exe"
     },
     "potassium_core.py": {
-      "sha256": "9915f88198eb16fc256b2ec1587fcb5e13ddc40801b0e8f1d1aa7b7346b06f21",
+      "sha256": "bac3f077e4418bc21e584aafb20a6623bfe0584c3cd8bd38eb8c4431631a410d",
       "size": 71955,
       "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/potassium_core.py"
     },
@@ -43,13 +43,13 @@
       "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/crack_ui.js"
     },
     "panel_bridge.py": {
-      "sha256": "5d7f35eb85f629fb4871de252edf6c396e020403eb5c8b796ef0236a47d7bb5f",
-      "size": 61396,
+      "sha256": "f3114cff5f3a620d9786faf0db6fc16deb7ba8ba8b615158fc12fb3fefc55c5e",
+      "size": 68167,
       "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/panel_bridge.py"
     },
     "panel.js": {
-      "sha256": "c49d0c46c031a43c9c0034e11b57f88ed06d9168af4d22b22e1dd9d7c9f3c147",
-      "size": 43563,
+      "sha256": "fb72ebb2ad46707576e517fbf8eafb11931e3aadb33725441f4105262ff0a450",
+      "size": 45418,
       "url": "https://github.com/ezurinho/potassium-crack/releases/latest/download/panel.js"
     },
     "fflags_presets.py": {

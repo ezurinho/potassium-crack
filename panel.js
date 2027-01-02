@@ -5,7 +5,7 @@
   if (window.__pcPanel || window.__pcPanelLoading) return;
   window.__pcPanelLoading = true;
 
-  var VERSION = "0.2.7";
+  var VERSION = "0.2.8";
   var API = window.__PC_API__ || "http://127.0.0.1:18445";
   var POLL_MS = 2000;
   var S = { status: null, down: false, busy: false, open: false, timer: null, version: VERSION, newer: "" };
@@ -174,6 +174,11 @@
         '<div class="pc-togs">' +
           '<label class="pc-tog"><input type="checkbox" data-pc="t-autorepair"><span>Auto-repair</span></label>' +
         '</div>' +
+        '<div class="pc-sec">Roblox</div>' +
+        '<div class="pc-row" data-pc="rb-row">' +
+          '<button type="button" class="pc-b pc-primary" data-pc="b-launch">Launch Roblox</button>' +
+        '</div>' +
+        '<div class="pc-v" data-pc="v-roblox">Roblox: not checked</div>' +
         '<div class="pc-sec">Roblox presets</div>' +
         '<div class="pc-row" data-pc="ff-row">' +
           '<button type="button" class="pc-b" data-pc="ff-fps">Max FPS</button>' +
@@ -773,6 +778,17 @@
     }).then(function () { return refresh(); });
   }
 
+  function launchRoblox() {
+    logLine("Opening Roblox…");
+    return postAction("launch_roblox").then(function (res) {
+      if (res && res.already) { logLine("Roblox is already open.", "pc-ok"); return; }
+      if (res && res.started) { logLine("Roblox is opening. Wait for the home screen, then press Attach in Potassium.", "pc-ok"); return; }
+      logLine("Could not open Roblox: " + ((res && res.error) || "unknown error"), "pc-bad");
+    }, function (e) {
+      logLine("Could not open Roblox: " + (e && e.message ? e.message : e), "pc-bad");
+    });
+  }
+
   function setPreset(id) {
     logLine("Applying Roblox preset: " + id + "\u2026");
     return applyFflags(id).then(function (res) {
@@ -835,6 +851,7 @@
     }
     on("close", close);
     on("b-diag", function () { run(diagnose); });
+    on("b-launch", function () { run(launchRoblox); });
     on("b-repair", function () { run(repair); });
     on("b-agent", function () { run(agentRun); });
     on("b-update", function () { run(checkUpdate); });

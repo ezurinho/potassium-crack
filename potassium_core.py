@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-CRACK_VERSION = "0.2.7"
+CRACK_VERSION = "0.2.8"
 REPO_URL = "https://github.com/ezurinho/potassium-crack"
 UPDATE_MANIFEST = os.environ.get("POTASSIUM_UPDATE_URL", REPO_URL + "/releases/latest/download/version.json")
 
