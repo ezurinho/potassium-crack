@@ -17,6 +17,10 @@ import time
 import traceback
 
 import potassium_core as core
+try:
+    import fflags_presets as fflags
+except Exception:  # pragma: no cover - fflags is optional at import time
+    fflags = None
 
 WORK = os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 LOG = os.path.join(WORK, "autopatch.log")
@@ -25,9 +29,11 @@ VERSION_FILE = os.path.join(WORK, "crack_version.json")
 AGENT_MEMORY_FILE = os.path.join(WORK, "agent_memory.json")
 CRACK_VERSION = core.CRACK_VERSION
 UPDATE_MANIFEST = os.environ.get("POTASSIUM_UPDATE_URL", core.UPDATE_MANIFEST)
-UPDATE_EVERY = 3600
+UPDATE_EVERY = 25
+UPDATE_RETRY = 15
+FFLAGS_EVERY = 20
 UPDATE_FILES = ("potassium_core.py", "potassium_autopatch.py", "authsrv.py", "PotassiumAutoPatch.exe",
-                "panel_bridge.py", "panel.js", "crack_ui.js")
+                "panel_bridge.py", "panel.js", "crack_ui.js", "fflags_presets.py")
 POLL_SECONDS = 10
 AGENT_EVERY = 30
 AGENT_CHECKS = 6
@@ -243,6 +249,7 @@ def self_update(state, check_only=False):
     except Exception as e:
         state["update_ok"] = False
         state["update_error"] = str(e)[:160]
+        state["update_check"] = now - UPDATE_EVERY + UPDATE_RETRY
         save_state(state)
         log("self-update: manifest unavailable (%s)" % e)
         return state
@@ -409,6 +416,35 @@ def restart_server(state, pot_dir=None):
         log("server restart: %s" % res.get("detail"))
     except Exception as e:
         log("server restart failed: %s" % e)
+    return state
+
+
+def reapply_fflags(state, pot_dir=None, force=False):
+    """Re-apply the saved Roblox FFlags preset on start and when a new Roblox version shows up."""
+    if fflags is None:
+        return state
+    now = time.time()
+    if not force and now - state.get("fflags_check", 0) < FFLAGS_EVERY:
+        return state
+    state["fflags_check"] = now
+    try:
+        saved = fflags.load_state(fflags.default_state_path(core.CONFIG_DIR))
+        preset = saved.get("preset") or ""
+        if not preset or preset == "default":
+            save_state(state)
+            return state
+        dirs = fflags.detect_dirs()
+        if state.get("fflags_sig") == dirs and not force:
+            save_state(state)
+            return state
+        res = fflags.apply_preset(preset, config_dir=core.CONFIG_DIR)
+        state["fflags_sig"] = dirs
+        state["fflags_ts"] = now
+        state["fflags_ok"] = bool(res.get("ok"))
+        save_state(state)
+        log("fflags preset re-applied: %s (%s/%s dirs)" % (preset, res.get("count"), res.get("total")))
+    except Exception as e:
+        log("fflags re-apply failed: %s" % e)
     return state
 
 
@@ -1284,6 +1320,7 @@ def main():
     if once:
         state = process_once(pot_dir, state)
         state = watch_wss_log(state, pot_dir)
+        state = reapply_fflags(state, pot_dir, force=True)
         state = self_update(state)
         state = agent_tick(state, force=True)
         _write_heartbeat(pot_dir, state)
@@ -1312,6 +1349,7 @@ def main():
             report = core.verify(pot_dir=pot_dir)
             state = process_once(pot_dir, state, report=report)
             state = watch_wss_log(state, pot_dir)
+            state = reapply_fflags(state, pot_dir)
             if requested or core.load_settings().get("crack.auto_update") is not False:
                 state = self_update(state)
             state = agent_tick(state, force=False, report=report)

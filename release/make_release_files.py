@@ -15,12 +15,12 @@ import shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 REPO_URL = "https://github.com/ezurinho/potassium-crack"
 DOWNLOAD_URL = REPO_URL + "/releases/latest/download/"
 EXES = ["PotassiumAutoPatch.exe", "Installer-Potassium.exe", "Arreglar-Potassium.exe", "PotassiumPatcherCLI.exe"]
 SOURCES = ["potassium_core.py", "potassium_autopatch.py", "authsrv.py", "crack_ui.js",
-           "panel_bridge.py", "panel.js"]
+           "panel_bridge.py", "panel.js", "fflags_presets.py"]
 VERSION_FILES = EXES + SOURCES
 
 

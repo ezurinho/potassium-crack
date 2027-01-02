@@ -2,7 +2,7 @@
 
 Local auth server for Potassium 2.7.x on Windows. No sign in, no VPN, no real account. Made by Ezur746.
 
-Current version: **0.2.4** (same Crack panel as Madium: one panel design for both cracks, Update row, Changelog, Logs, Copy diagnostics, Pause 1 h, Restore original and the Update now / Open download page flow; auto-update now also refreshes `crack_ui.js` and restarts the panel; kept from v0.2.3: EC P-256 local CA, CA trusted in CurrentUser + LocalMachine Root, self-update hashes, auth safety guard).
+Current version: **0.2.5** (Roblox presets in the Crack panel: Max FPS, Low ping, Low graphics, D3D11, All and Restore, for any Roblox install; faster auto-update: check every 25 s, retry 15 s, auto-restart of server, panel and watcher; kept from v0.2.4: same Crack panel as Madium, Update row, Changelog, Logs, Copy diagnostics, Pause 1 h, Restore original and the Update now flow; kept from v0.2.3: EC P-256 local CA, CA trusted in CurrentUser + LocalMachine Root, self-update hashes, auth safety guard).
 
 Potassium is a Tauri app (`Potassium.exe`) plus an executor (`bin\Potassium.dll`). It logs in over HTTPS and then opens a TLS WebSocket to `auth-3430394859384.potassium.pro` to unlock scripts. This crack answers both on your own PC.
 
@@ -43,7 +43,8 @@ Roblox must never show the executor "Authentication Error" dialog and must never
 | `panel.js` | In-app **Crack** button and panel (same design as Madium: status rows with Auth and warning banner, Diagnose, Repair everything, Run agent now, Check for update, Changelog, Logs, Auto-update, Pause 1 h, Copy diagnostics, Auto-repair, Restore original, Uninstall). |
 | `hashes.json` | Expected SHA-256 for the Potassium install files (with accepted/known hashes for the live 2.7.6 files) and the `/hashes` map for the local API. |
 | `version.json` | Update manifest template for GitHub releases. |
-| `notes_v0.2.4.md` | Release notes for the current version. `notes_v0.2.3.md` has the v0.2.3 notes. |
+| `notes_v0.2.5.md` | Release notes for the current version. `notes_v0.2.4.md` and `notes_v0.2.3.md` have the older notes. |
+| `fflags_presets.py` | Roblox Fast Flags presets: finds any Roblox install and writes `ClientAppSettings.json` safely (backup, merge, restore). |
 | `certstore.py` | Silent CryptoAPI Root store helper: add/find/remove the CA in CurrentUser Root and LocalMachine Root (`--machine`). No window, no certutil. |
 | `installer/PotassiumSetup.py` | Installer and repair app: fake `user.bin`, single auth-host block, CA in CurrentUser Root and LocalMachine Root, hidden server, watcher, WebView2 CDP policy and panel bridge. GUI has Install and Repair buttons. `--repair`, `--silent`, `--test DIR` modes. |
 | `fix/Arreglar-Potassium.py` | Fallback one-click fix and diagnose. Never closes Potassium unless `--close`. Version guard keeps a newer crack. `--silent` and `--test DIR` modes. |
@@ -203,6 +204,23 @@ The bridge writes `Config\potassium-panel.pid` and `Config\potassium-panel.log`,
 ## In-app panel
 
 The in-app panel is `panel.js`, injected by `panel_bridge.py` (see **Crack panel** above). `crack_ui.js` is still shipped for older installs; do not inject both in the same page.
+
+## Roblox presets
+
+The Crack panel has a **Roblox presets** row with six buttons: **Max FPS**, **Low ping**, **Low graphics**, **D3D11**, **All** (fps + ping + low + d3d11) and **Restore**.
+
+How it works (`fflags_presets.py`):
+
+- It finds every Roblox install on the PC: `%LOCALAPPDATA%\Roblox`, `Fishstrap`, `Bloxstrap`, `Froststrap`, `Voidstrap`, `Hydroxide`, `C:\Program Files\Roblox` and any other folder with `Versionsersion-*\ClientSettings`. Nothing is hardcoded to one PC or one version.
+- In each `ClientSettings` folder it writes `ClientAppSettings.json`. Before the first write it copies the original to `ClientAppSettings.json.crack-orig`.
+- It merges: your own keys stay, the preset keys are added, and `_CrackPreset` records the active preset id.
+- Files are written atomically (tmp file + replace). Folders that cannot be written are skipped, not fatal.
+- **Restore** puts `ClientAppSettings.json.crack-orig` back and removes the backup. If there is no backup and the file only has our keys, it deletes the file.
+- The active preset is saved in `Configflags_state.json`. The watcher re-applies it on start and when a new Roblox version folder appears.
+
+Panel API: `GET /fflags` returns the state and the folder list; `POST /fflags/apply` with `{"preset": "fps"}` applies one preset. Both need the `X-Panel-Token` header like the other endpoints.
+
+Note: Roblox only honors the flags on its official allowlist (Sep 2025). The fps and ping presets write the classic flags anyway; Roblox ignores the ones outside the list and nothing breaks. The real frame cap is in Roblox Settings -> Maximum Frame Rate.
 
 ## Restore original and Uninstall
 

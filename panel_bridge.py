@@ -33,7 +33,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 DEFAULT_CDP_PORT = 9333
 DEFAULT_API_PORT = 18445
 DEFAULT_API_HOST = "127.0.0.1"
@@ -58,6 +58,7 @@ ACTIONS = {
 }
 PAUSE_SECONDS = 3600
 SETTING_KEYS = ("crack.auto_update", "crack.auto_repair")
+FFLAGS_PRESETS = ("fps", "ping", "low", "d3d11", "max", "default")
 RELEASES_API = "https://api.github.com/repos/ezurinho/potassium-crack/releases/latest"
 LOG_TAIL = 40
 
@@ -537,6 +538,8 @@ class ControlHandler(BaseHTTPRequestHandler):
         if u.path == "/changelog":
             force = (query.get("force") or ["0"])[0] in ("1", "true", "yes")
             return self._send_json(200, self.server.bridge.changelog(force=force))
+        if u.path == "/fflags":
+            return self._send_json(200, self.server.bridge.fflags_status())
         if u.path == "/action":
             return self._send_json(405, {"ok": False, "error": "use POST"}, {"Allow": "POST, OPTIONS"})
         return self._send_json(404, {"ok": False, "error": "not found"})
@@ -569,6 +572,19 @@ class ControlHandler(BaseHTTPRequestHandler):
                 return self._send_json(400, {"ok": False, "error": "unknown setting", "settings": list(SETTING_KEYS)})
             if not res.get("ok"):
                 return self._send_json(500, res)
+            return self._send_json(200, res)
+        if u.path == "/fflags/apply":
+            preset = (query.get("preset") or [""])[0].strip().lower()
+            if body:
+                try:
+                    j = json.loads(body.decode("utf-8", "replace"))
+                    if isinstance(j, dict) and j.get("preset"):
+                        preset = str(j.get("preset")).strip().lower()
+                except Exception:
+                    pass
+            res = self.server.bridge.fflags_apply(preset)
+            if not res.get("ok"):
+                return self._send_json(400, res)
             return self._send_json(200, res)
         if u.path != "/action":
             if u.path == "/status":
@@ -628,6 +644,7 @@ class Bridge:
         self.quiet = bool(getattr(opts, "once", False) or getattr(opts, "status", False))
         self.token = (opts.token if opts.token is not None else os.environ.get("POTASSIUM_PANEL_TOKEN") or "").strip()
         self.core = None
+        self.fflags = None
         self.repo_dir = None
         self._notes = []
         self._log_lock = threading.Lock()
@@ -658,6 +675,13 @@ class Bridge:
     # ---- setup
 
     def load_core(self):
+        if self.here not in sys.path:
+            sys.path.insert(0, self.here)
+        try:
+            import fflags_presets as ff
+            self.fflags = ff
+        except Exception as e:
+            self._notes.append("cannot import fflags_presets: %s" % short_err(e))
         cands = []
         if self.opts.repo_dir:
             cands.append(self.opts.repo_dir)
@@ -910,6 +934,15 @@ class Bridge:
         pause_until = int(settings.get("crack.pause_until") or 0)
         if pause_until and pause_until <= now:
             pause_until = 0
+        ff_info = {"preset": "", "label": "", "updated": 0}
+        if self.fflags is not None:
+            try:
+                st_ff = self.fflags.load_state(self.fflags.default_state_path(self.config_dir))
+                ff_info = {"preset": st_ff.get("preset") or "",
+                           "label": self.fflags.PRESET_LABELS.get(st_ff.get("preset") or "", ""),
+                           "updated": st_ff.get("updated") or 0}
+            except Exception:
+                pass
         failed = None
         for c in agent.get("cases") or []:
             if isinstance(c, dict) and c.get("state") in ("warn", "manual"):
@@ -975,6 +1008,7 @@ class Bridge:
             "attach_blocked": int(self.attach_blocked),
             "pause_until": pause_until,
             "update": upd,
+            "fflags": ff_info,
             "failed": failed,
             "changelog_url": self.changelog_url,
             "releases_url": "https://github.com/ezurinho/potassium-crack/releases/latest",
@@ -1079,6 +1113,26 @@ class Bridge:
         with self._changelog_lock:
             self._changelog = (now, out)
         return out
+
+    def fflags_status(self):
+        if self.fflags is None:
+            return {"ok": False, "error": "fflags presets not available", "preset": "", "presets": list(FFLAGS_PRESETS)}
+        try:
+            st = self.fflags.status(config_dir=self.config_dir)
+            st["ok"] = True
+            return st
+        except Exception as e:
+            return {"ok": False, "error": short_err(e), "preset": "", "presets": list(FFLAGS_PRESETS)}
+
+    def fflags_apply(self, preset):
+        if self.fflags is None:
+            return {"ok": False, "error": "fflags presets not available"}
+        try:
+            res = self.fflags.apply_preset(preset, config_dir=self.config_dir)
+        except Exception as e:
+            return {"ok": False, "error": short_err(e)}
+        self.log("fflags preset %s -> ok=%s dirs=%s/%s" % (preset, res.get("ok"), res.get("count"), res.get("total")))
+        return res
 
     def do_setting(self, name, value):
         if name not in SETTING_KEYS:

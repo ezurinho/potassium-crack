@@ -5,7 +5,7 @@
   if (window.__pcPanel || window.__pcPanelLoading) return;
   window.__pcPanelLoading = true;
 
-  var VERSION = "0.2.4";
+  var VERSION = "0.2.5";
   var API = window.__PC_API__ || "http://127.0.0.1:18445";
   var POLL_MS = 2000;
   var S = { status: null, down: false, busy: false, open: false, timer: null, version: VERSION, newer: "" };
@@ -41,6 +41,7 @@
     ".pc-primary{background:var(--accent,#8b5cf6);color:var(--on-accent,#fff);border-color:transparent}",
     ".pc-primary:hover:not(:disabled){filter:brightness(.94)}",
     ".pc-danger{color:var(--danger,#ef4444)}",
+    ".pc-b.pc-on{border-color:var(--accent,#8b5cf6);color:var(--accent,#8b5cf6);box-shadow:inset 0 0 0 1px var(--accent,#8b5cf6)}",
     ".pc-b[data-pc-armed=\"1\"]{border-color:var(--danger,#ef4444);color:var(--danger,#ef4444);background:rgba(239,68,68,.08)}",
     ".pc-tog{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted,#9aa3b2);cursor:pointer}",
     ".pc-tog input{accent-color:var(--accent,#8b5cf6)}",
@@ -123,6 +124,12 @@
   }
   function fetchLogs() { return request("/logs"); }
   function fetchChangelog() { return request("/changelog", { timeout: 12000 }); }
+  function fetchFflags() { return request("/fflags"); }
+  function applyFflags(preset) {
+    return request("/fflags/apply", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preset: preset })
+    });
+  }
 
   function panelHTML() {
     return '' +
@@ -167,6 +174,16 @@
         '<div class="pc-togs">' +
           '<label class="pc-tog"><input type="checkbox" data-pc="t-autorepair"><span>Auto-repair</span></label>' +
         '</div>' +
+        '<div class="pc-sec">Roblox presets</div>' +
+        '<div class="pc-row" data-pc="ff-row">' +
+          '<button type="button" class="pc-b" data-pc="ff-fps">Max FPS</button>' +
+          '<button type="button" class="pc-b" data-pc="ff-ping">Low ping</button>' +
+          '<button type="button" class="pc-b" data-pc="ff-low">Low graphics</button>' +
+          '<button type="button" class="pc-b" data-pc="ff-d3d11">D3D11</button>' +
+          '<button type="button" class="pc-b pc-primary" data-pc="ff-max">All</button>' +
+          '<button type="button" class="pc-b" data-pc="ff-default">Restore</button>' +
+        '</div>' +
+        '<div class="pc-v" data-pc="v-fflags">Roblox presets: no preset</div>' +
         '<div class="pc-out" data-pc="out" role="log" aria-live="polite" aria-label="Crack log"></div>' +
       '</div>';
   }
@@ -318,6 +335,21 @@
     setText("v-failed", f && f.reason ? f.reason : "none", f && f.reason ? "pc-bad" : "");
     applySettings(st);
     applyFab(st);
+    applyFflagsState(st);
+  }
+
+  function applyFflagsState(st) {
+    var ff = (st && st.fflags) || {}, cur = String(ff.preset || "");
+    var v = el("v-fflags");
+    if (v) {
+      var txt = cur ? ("Roblox presets: active \u00b7 " + (ff.label || cur)) : "Roblox presets: no preset";
+      if (v.textContent !== txt) v.textContent = txt;
+    }
+    var ids = { "ff-fps": "fps", "ff-ping": "ping", "ff-low": "low", "ff-d3d11": "d3d11", "ff-max": "max" };
+    Object.keys(ids).forEach(function (id) {
+      var b = el(id);
+      if (b) { if (cur === ids[id]) b.classList.add("pc-on"); else b.classList.remove("pc-on"); }
+    });
   }
 
   function setDown(down) {
@@ -707,6 +739,18 @@
     }).then(function () { return refresh(); });
   }
 
+  function setPreset(id) {
+    logLine("Applying Roblox preset: " + id + "\u2026");
+    return applyFflags(id).then(function (res) {
+      if (id === "default") logLine("Roblox settings restored.", "pc-ok");
+      else logLine("Preset " + id + " on (" + (res.count || 0) + "/" + (res.total || 0) + " folders).", "pc-ok");
+      return refresh();
+    }, function (e) {
+      logLine("Could not apply the preset: " + (e && e.message ? e.message : e), "pc-bad");
+      return refresh();
+    });
+  }
+
   function setSetting(key, value) {
     return postSetting(key, value).then(function () { return refresh(); }, function (e) {
       logLine("Could not save the setting: " + (e && e.message ? e.message : e), "pc-bad");
@@ -748,6 +792,10 @@
     on("b-watch", function () { run(startWatcher); });
     on("b-pause", function () { run(togglePause); });
     on("b-changelog", function () { run(showChangelog); });
+    var ffIds = { "ff-fps": "fps", "ff-ping": "ping", "ff-low": "low", "ff-d3d11": "d3d11", "ff-max": "max", "ff-default": "default" };
+    Object.keys(ffIds).forEach(function (id) {
+      on(id, function () { run(function () { return setPreset(ffIds[id]); }); });
+    });
     on("b-logs", function () { run(showLogs); });
     on("b-copydiag", function () { run(copyDiag); });
     var rb = q("b-restore");

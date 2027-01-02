@@ -1853,8 +1853,11 @@ def test_panel_v024():
                    'data-pc="t-autorepair"', 'data-pc="v-update"', 'data-pc="v-failed"', 'data-pc="v-app"',
                    "Repair everything", "Changelog", "Logs", "Pause 1 h", "Copy diagnostics", "Restore original",
                    "Uninstall", "Update now", "Open download page", "/changelog", "/logs", "/setting",
-                   "Auto-update", "Auto-repair", "Start watcher", "Check for update", "Run agent now", "Diagnose"):
-        check(marker in pjs, "panel.js v0.2.4 marker: " + marker)
+                   "Auto-update", "Auto-repair", "Start watcher", "Check for update", "Run agent now", "Diagnose",
+                   'data-pc="ff-fps"', 'data-pc="ff-ping"', 'data-pc="ff-low"', 'data-pc="ff-d3d11"',
+                   'data-pc="ff-max"', 'data-pc="ff-default"', 'data-pc="v-fflags"', "/fflags", "/fflags/apply",
+                   "Roblox presets", "applyFflags", "setPreset", "Max FPS", "Low ping", "Low graphics", "D3D11"):
+        check(marker in pjs, "panel.js marker: " + marker)
     for gone in ("__FA__", "__PT__", "Madium", "madium"):
         check(gone not in pjs, "panel.js should not contain " + gone)
     node = shutil.which("node")
@@ -1869,6 +1872,9 @@ def test_panel_v024():
           and pb.ACTIONS["restore"] == "crack.restore_requested", "action keys")
     check("crack.auto_update" in pb.SETTING_KEYS and "crack.auto_repair" in pb.SETTING_KEYS, "setting keys")
     check("crack_ui.js" in ap.UPDATE_FILES, "auto-update covers crack_ui.js")
+    check("fflags_presets.py" in ap.UPDATE_FILES, "auto-update covers fflags_presets.py")
+    check(pb.FFLAGS_PRESETS == ("fps", "ping", "low", "d3d11", "max", "default"), "fflags presets list")
+    check(ap.UPDATE_EVERY <= 30 and ap.UPDATE_RETRY <= 20, "fast auto-update intervals")
 
     with tempfile.TemporaryDirectory(prefix="pot_test_v024_") as td:
         pot = os.path.join(td, "PotassiumDir")
@@ -1891,7 +1897,7 @@ def test_panel_v024():
         rel_json = os.path.join(td, "release.json")
         with open(rel_json, "w", encoding="utf-8") as f:
             json.dump({"tag_name": "v0.2.4", "body": "# Potassium Crack v0.2.4\n- Same panel as Madium"}, f)
-        env_keys = ("POTASSIUM_CHANGELOG_URL", "POTASSIUM_CRACK_SETTINGS")
+        env_keys = ("POTASSIUM_CHANGELOG_URL", "POTASSIUM_CRACK_SETTINGS", "POTASSIUM_FFLAGS_STATE", "LOCALAPPDATA")
         saved_env = {k: os.environ.get(k) for k in env_keys}
         os.environ["POTASSIUM_CHANGELOG_URL"] = "file:///" + rel_json.replace("\\", "/")
         os.environ["POTASSIUM_CRACK_SETTINGS"] = os.path.join(cfg, "potassium-crack-settings.json")
@@ -1984,6 +1990,22 @@ def test_panel_v024():
                 code, j = call("/action?name=update", "POST", b"{}")
                 check(code == 200 and j["ok"] and core.load_settings().get("crack.update_requested"),
                       "POST /action update: %s %s" % (code, j))
+                code, j = call("/fflags")
+                check(code == 200 and j["ok"] and "fps" in j["presets"], "GET /fflags: %s %s" % (code, str(j)[:120]))
+                code, j = call("/fflags/apply", "POST", json.dumps({"preset": "nope"}).encode())
+                check(code == 400 and not j["ok"], "POST /fflags/apply unknown: %s" % code)
+                la_ff = os.path.join(td, "FFLocal")
+                os.makedirs(os.path.join(la_ff, "Roblox", "Versions", "version-t", "ClientSettings"))
+                os.environ["LOCALAPPDATA"] = la_ff
+                os.environ["POTASSIUM_FFLAGS_STATE"] = os.path.join(cfg, "fflags_state.json")
+                code, j = call("/fflags/apply", "POST", json.dumps({"preset": "fps"}).encode())
+                check(code == 200 and j["ok"] and j["count"] == 1, "POST /fflags/apply fps: %s %s" % (code, str(j)[:160]))
+                ffp = os.path.join(la_ff, "Roblox", "Versions", "version-t", "ClientSettings", "ClientAppSettings.json")
+                with open(ffp, encoding="utf-8") as f:
+                    check(json.load(f)["_CrackPreset"] == "fps", "preset file written")
+                st = bridge.build_status()
+                check(st["fflags"]["preset"] == "fps" and st["fflags"]["label"] == "Max FPS",
+                      "status fflags: " + str(st.get("fflags")))
             finally:
                 srv.shutdown()
                 srv.server_close()
@@ -2070,6 +2092,103 @@ def test_stale_pid():
         env.close()
 
 
+def test_fflags_presets():
+    import fflags_presets as ff
+    with tempfile.TemporaryDirectory(prefix="pot_test_fflags_") as td:
+        la = os.path.join(td, "LocalAppData")
+        pf = os.path.join(td, "ProgramFiles")
+        pf86 = os.path.join(td, "ProgramFilesX86")
+        os.makedirs(pf)
+        os.makedirs(pf86)
+        rdir = os.path.join(la, "Roblox", "Versions", "version-abc", "ClientSettings")
+        fdir = os.path.join(la, "Fishstrap", "Versions", "version-def", "ClientSettings")
+        fmod = os.path.join(la, "Fishstrap", "Modifications", "ClientSettings")
+        bdir = os.path.join(la, "Bloxstrap", "Versions", "version-ghi", "ClientSettings")
+        gdir = os.path.join(la, "NewBoot", "Versions", "version-xyz", "ClientSettings")
+        pdir = os.path.join(pf, "Roblox", "Versions", "version-pf", "ClientSettings")
+        for d in (rdir, fdir, fmod, bdir, gdir, pdir):
+            os.makedirs(d)
+        with open(os.path.join(rdir, "ClientAppSettings.json"), "w", encoding="utf-8") as f:
+            json.dump({"MyOwnFlag": "True", "DFIntTaskSchedulerTargetFps": "30"}, f)
+        env = {"LOCALAPPDATA": la, "ProgramFiles": pf, "ProgramFiles(x86)": pf86,
+               "POTASSIUM_FFLAGS_STATE": os.path.join(td, "fflags_state.json")}
+        saved_env = {k: os.environ.get(k) for k in env}
+        try:
+            for k, v in env.items():
+                os.environ[k] = v
+            dirs = ff.detect_dirs()
+            norm = {os.path.normcase(os.path.normpath(d)) for d in dirs}
+            for need in (rdir, fdir, fmod, bdir, gdir, pdir):
+                check(os.path.normcase(os.path.normpath(need)) in norm, "detect dir " + need)
+            check(not any("version-missing" in d for d in dirs), "missing dirs skipped")
+            res = ff.apply_preset("fps")
+            check(res["ok"] and res["count"] == 6 and res["total"] == 6, "apply fps: " + str(res)[:200])
+            data = json.load(open(os.path.join(rdir, "ClientAppSettings.json"), encoding="utf-8"))
+            check(data["MyOwnFlag"] == "True", "user key kept")
+            check(data["DFIntTaskSchedulerTargetFps"] == 9999 and data["_CrackPreset"] == "fps", "fps keys merged")
+            check(isinstance(data["FFlagTaskSchedulerLimitTargetFpsTo2402"], bool)
+                  and data["FFlagTaskSchedulerLimitTargetFpsTo2402"] is False, "native bool type")
+            orig = os.path.join(rdir, "ClientAppSettings.json.crack-orig")
+            check(os.path.isfile(orig), "backup created")
+            with open(orig, encoding="utf-8") as f:
+                check(json.load(f)["DFIntTaskSchedulerTargetFps"] == "30", "backup has original")
+            check(not os.path.exists(os.path.join(fdir, "ClientAppSettings.json.crack-orig")),
+                  "no backup when there was no original")
+            fdata = json.load(open(os.path.join(fdir, "ClientAppSettings.json"), encoding="utf-8"))
+            check(fdata["DFIntTaskSchedulerTargetFps"] == 9999 and fdata["_CrackPreset"] == "fps", "fishstrap file")
+            st = ff.load_state()
+            check(st["preset"] == "fps" and st["updated"] > 0, "state saved: " + str(st))
+            res = ff.apply_preset("max")
+            data = json.load(open(os.path.join(rdir, "ClientAppSettings.json"), encoding="utf-8"))
+            check(data["_CrackPreset"] == "max" and data["FFlagDebugGraphicsPreferD3D11"] is True
+                  and data["DFIntDebugFRMQualityLevelOverride"] == 1 and data["FFlagOptimizeNetwork"] is True
+                  and data["DFIntTaskSchedulerTargetFps"] == 9999, "max is the union")
+            check(json.load(open(orig, encoding="utf-8"))["DFIntTaskSchedulerTargetFps"] == "30",
+                  "backup is the real original, not a preset copy")
+            res = ff.apply_preset("nope")
+            check(not res["ok"] and "unknown preset" in res["error"], "unknown preset refused")
+            # read only file -> that folder is skipped, the rest still work
+            ro = os.path.join(bdir, "ClientAppSettings.json")
+            os.chmod(ro, 0o444)
+            res = ff.apply_preset("low")
+            check(res["ok"] and res["count"] == 5 and res.get("skipped") == 1, "read only skipped: " + str(res)[:200])
+            os.chmod(ro, 0o666)
+            res = ff.apply_preset("default")
+            check(res["ok"] and res["count"] == 6, "default restore: " + str(res)[:200])
+            with open(os.path.join(rdir, "ClientAppSettings.json"), encoding="utf-8") as f:
+                back = json.load(f)
+            check(back == {"MyOwnFlag": "True", "DFIntTaskSchedulerTargetFps": "30"}, "original restored: " + str(back))
+            check(not os.path.exists(orig), "backup removed after restore")
+            check(not os.path.exists(os.path.join(fdir, "ClientAppSettings.json")),
+                  "our file deleted when there was no backup")
+            check(ff.load_state()["preset"] == "default", "state default")
+            # re-apply saved preset after a new Roblox version folder shows up
+            res = ff.apply_preset("d3d11")
+            check(res["ok"], "apply d3d11")
+            newdir = os.path.join(la, "Roblox", "Versions", "version-new", "ClientSettings")
+            os.makedirs(newdir)
+            r2 = ff.reapply_saved()
+            check(r2["ok"] and any(os.path.normcase(d["dir"]).endswith(os.path.normcase("version-new\\ClientSettings"))
+                                   for d in r2["dirs"]), "reapply on new version")
+            ndata = json.load(open(os.path.join(newdir, "ClientAppSettings.json"), encoding="utf-8"))
+            check(ndata["_CrackPreset"] == "d3d11" and ndata["FFlagDebugGraphicsPreferD3D11"] is True,
+                  "new version got the saved preset")
+            ff.apply_preset("default")
+            check(ff.reapply_saved().get("skipped") == "no saved preset", "nothing to re-apply after default")
+            # no roblox folders at all
+            os.environ["LOCALAPPDATA"] = os.path.join(td, "Empty")
+            os.environ["ProgramFiles"] = os.path.join(td, "EmptyPF")
+            os.environ["ProgramFiles(x86)"] = os.path.join(td, "EmptyPF86")
+            res = ff.apply_preset("fps")
+            check(not res["ok"] and res["total"] == 0 and "no Roblox install" in res.get("error", ""), "no install message")
+        finally:
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
 TESTS = [
     ("hosts_text", test_hosts_text),
     ("hosts_file", test_hosts_file),
@@ -2096,6 +2215,7 @@ TESTS = [
     ("ui_docs", test_ui_docs),
     ("pause_autorepair", test_pause_autorepair),
     ("panel_v024", test_panel_v024),
+    ("fflags_presets", test_fflags_presets),
 ]
 
 
